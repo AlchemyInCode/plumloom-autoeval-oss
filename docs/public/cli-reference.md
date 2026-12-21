@@ -498,7 +498,7 @@ continues.
 Exit codes: `0` when the suite finished (including with per-eval failures recorded), otherwise
 the standard usage, auth, network, and run-failure codes.
 
-### `autoeval suite gate --manifest <yaml-or-json-file> [--workspace <workspace-id>] [--judge-model-id <uuid>] [--primary-model-id <uuid>] [--concurrency <n>] [--stagger-ms <ms>]`
+### `autoeval suite gate --manifest <yaml-or-json-file> [--workspace <workspace-id>] [--judge-model-id <uuid>] [--primary-model-id <uuid>] [--concurrency <n>] [--stagger-ms <ms>] [--trusted-manifest <file>] [--prior-evidence <file>] [--evidence-out <file>] [--repository-id <id>]`
 
 Same options as `suite run`. Runs the same execution and results planes, then applies the pure
 gate plane and exits non-zero for any non-`PASS` verdict.
@@ -535,12 +535,32 @@ exemplar. Identifiers and magnitudes are normalized out of the signature, so `HT
 `HTTP 504` cluster as one upstream failure. `suite run` emits the same `failureClusters` field for
 execution and result-plane errors.
 
-Exit codes: `0` for `PASS`; `1` for `FAIL` (`SUITE_GATE_FAIL`) and `INCONCLUSIVE`
-(`SUITE_GATE_INCONCLUSIVE`); `5` for `ERROR` (`SUITE_GATE_ERROR`).
+When the manifest has a `preExecution` policy, a pre-execution step decides `ALLOW`, `EVALUATE`, or
+`BLOCK` before any API key is read; see [change-aware gating](./release-gating.md#change-aware-gating-skip-evaluations-a-change-cannot-affect):
+
+- `--trusted-manifest <file>`: the approved manifest, stored outside the checkout. Required once a
+  policy is set; a missing, invalid, or different baseline is `BLOCK`.
+- `--prior-evidence <file>`: evidence of an earlier `PASS` from a trusted CI run, stored outside the
+  checkout. Without usable evidence the suite is evaluated.
+- `--evidence-out <file>`: write evidence for later runs after a fresh statistical `PASS`. The file
+  must not exist yet.
+- `--repository-id <id>`: a stable repository identity of 1 to 256 characters, for CI systems other
+  than GitHub Actions. Defaults to `GITHUB_REPOSITORY_ID`.
+
+`ALLOW` and `BLOCK` submit nothing and emit `preExecutionDecision`, `decisionSource` (`RULE_BASED`),
+and `preExecution` (`reasonCode`, `reason`, and, when present, `priorEvidence`, `changedPathCount`,
+and `changedProtectedFields`). For `EVALUATE`, `preExecutionDecision` and `preExecution` are added to
+the payload above, with `evidenceOutput` when `--evidence-out` is used.
+
+Exit codes: `0` for `PASS` and `ALLOW`; `1` for `FAIL` (`SUITE_GATE_FAIL`), `INCONCLUSIVE`
+(`SUITE_GATE_INCONCLUSIVE`), and `BLOCK` (`PRE_EXECUTION_BLOCK`); `2` for an invalid manifest or
+option, and for an invalid eval file when a `preExecution` policy is set; `5` for `ERROR`
+(`SUITE_GATE_ERROR`), which includes an invalid eval file without a policy.
 
 ```bash
 autoeval suite run  --manifest autoeval.suite.yaml --concurrency 3 --stagger-ms 250
 autoeval suite gate --manifest autoeval.suite.yaml --json
+autoeval suite gate --manifest autoeval.suite.yaml --trusted-manifest /tmp/trusted.suite.yaml --prior-evidence /tmp/evidence.json
 ```
 
 Full reference: [suite execution and release gating](./release-gating.md).

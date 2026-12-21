@@ -61,6 +61,10 @@ The optional live test targets the fixed Plumloom API endpoint and runs only whe
 pnpm test:live
 ```
 
+The change-aware gate test also submits one small conversation evaluation, which uses tokens. It runs
+only when `AUTOEVAL_LIVE_WORKSPACE_ID` (a workspace the key can use) and `AUTOEVAL_LIVE_JUDGE_MODEL_ID`
+(an enabled judge model UUID) are set as well.
+
 Never place a key in a test file, fixture, command-line option, committed `.env`, log, or issue. The live test must not save the environment credential.
 
 ## Pull requests

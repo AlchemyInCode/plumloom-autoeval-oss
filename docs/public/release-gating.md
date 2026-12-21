@@ -1,6 +1,6 @@
 # Release gating for CI
 
-How Autoeval turns evaluation results into a release decision. Two surfaces share the same evidence model: the single-evaluation gate (`autoeval gate`) for one committed evaluation, and the suite gate (`autoeval suite gate`) for a manifest of eval files. Task walkthroughs live in the [command guide](./commands.md); per-command options live in the [CLI reference](./cli-reference.md).
+How Autoeval turns evaluation results into a release decision. Two surfaces share the same evidence model: the single-evaluation gate (`autoeval gate`) for one committed evaluation, and the suite gate (`autoeval suite gate`) for a manifest of eval files. Task walkthroughs live in the [command guide](./commands.md); per-command options live in the [CLI reference](./cli-reference.md). A suite can also skip evaluations for changes that cannot affect it; see [change-aware gating](#change-aware-gating-skip-evaluations-a-change-cannot-affect).
 
 ---
 
@@ -550,6 +550,7 @@ fork code.
 | `packages/cli/src/output/human.ts`              | `renderSuiteSummary` and `renderSuiteGateReport`.                                                   |
 | `packages/cli/src/commands/program.ts`          | `suite run` / `suite gate` command definitions and option parsing.                                  |
 | `packages/cli/src/commands/executor.ts`         | Command dispatch, concurrency/stagger defaults (`3` / `250 ms`), JSON versus human output.          |
+| `packages/cli/src/pre-execution/`               | Change-aware gating: policy, path rules, Git reading, evidence, fingerprint, and the decision.      |
 | `packages/cli/tests/suite-two-plane.test.ts`    | Plane behaviour: concurrency, stagger, off-plane fetching, failure isolation.                       |
 | `packages/cli/tests/suite-gate.test.ts`         | Gating contract: every decision rule, roll-up precedence, exit codes, manifest policy merging.      |
 
@@ -666,3 +667,159 @@ test.
   from the runner's own actions appear in every job, including passing ones, and are outside
   this repository's control. The release workflow has not yet executed a real tagged publish, so
   the provenance path is verified only through dry runs.
+
+---
+
+## Change-aware gating: skip evaluations a change cannot affect
+
+By default `suite gate` evaluates on every run, so a README fix costs as many tokens as a prompt
+change. A suite can opt in to a pre-execution step that runs before any API key is read and decides
+whether this change needs fresh evaluations:
+
+| Decision   | When                                                                                             | What happens                                         | Exit                        |
+| ---------- | ------------------------------------------------------------------------------------------------ | ---------------------------------------------------- | --------------------------- |
+| `ALLOW`    | every changed path is allowed, and an earlier statistical `PASS` still covers this configuration | nothing is submitted; no key and no network are used | `0`                         |
+| `EVALUATE` | anything else may affect behavior, or the evidence is missing, expired, or does not match        | the suite runs and the statistical gate decides      | unchanged: `0`, `1`, or `5` |
+| `BLOCK`    | a protected gate field differs from the approved manifest, or there is no approved manifest      | nothing is submitted                                 | `1`, `PRE_EXECUTION_BLOCK`  |
+
+An invalid manifest or eval file is a `BLOCK` too; it keeps its existing error and exits `2`, before
+anything runs. `ALLOW` is a rule-based decision: human and JSON output label it as such, never as a
+suite `PASS`, and it never produces new evidence. Without a policy, `suite gate` behaves exactly as
+described above.
+
+### 1. Opt in with a policy
+
+```yaml
+workspace: ffffffff-ffff-4fff-8fff-ffffffffffff
+gate:
+  metrics:
+    factuality: 4.0
+evals:
+  - ./support-conversation.autoeval.json
+preExecution:
+  allowPaths:
+    - README.md
+    - docs/**
+  evidenceMaxAgeHours: 24
+```
+
+- `allowPaths` lists the only paths that may change without a new evaluation. Patterns are relative
+  to the repository root, use `/`, and are case-sensitive on every OS. `*` and `?` match within one
+  path segment and `**` matches any number of segments; wildcards never match a name that starts
+  with `.`, and `docs/**` covers what is inside `docs/`, not `docs` itself. Absolute paths, `..`,
+  negation, braces, character classes, and backslashes are rejected.
+- `evidenceMaxAgeHours` is how long an earlier `PASS` may be reused. It also bounds changes the CLI
+  cannot see; see [Limits](#7-limits).
+
+List only paths that cannot influence the application you evaluate. A path that does not match, a
+dependency or lockfile included, always evaluates.
+
+### 2. What always evaluates
+
+Even inside an allowed path, these changes run the suite:
+
+- an eval file, or an `artifactFile` or `referenceDocumentFiles` entry it names;
+- a symbolic link that changes, or a changed path that a symbolic link leads to;
+- a submodule, file-type, or otherwise unclassifiable change;
+- a rename out of an allowed directory, because both sides of a rename are checked.
+
+The decision also needs a clean checkout, the evidence commit in local history, and that commit to
+be an ancestor of the one checked out. If any of these cannot be established, the suite evaluates.
+
+### 3. Evidence of an earlier PASS
+
+`--evidence-out <file>` writes a JSON record after a statistical `PASS`, and only then: never for
+`ALLOW`, `BLOCK`, `FAIL`, `INCONCLUSIVE`, or `ERROR`. It names the repository, the evaluated commit,
+the suite, the workspace, each evaluation and run ID, the completion time, and a fingerprint of the
+configuration: the API origin, the workspace and model overrides, every gate policy, the
+pre-execution policy, the content of every eval file and file it references, and the CLI version.
+
+- The file must not exist yet; an existing path stops the command with `EVIDENCE_OUTPUT_EXISTS`
+  before anything is evaluated.
+- Nothing is recorded from an unclean checkout, or when the checkout changes while the evaluations
+  run. The reason is in the output, and the release decision is not affected.
+- `--prior-evidence <file>` offers a record for reuse. A record that is missing, unreadable, over
+  1 MiB, malformed, of another version, dated in the future, expired, or recorded for another
+  repository, workspace, suite, or configuration leads to `EVALUATE`. Reusing a record never changes
+  its `evaluatedAt`.
+
+### 4. Trusted baseline and evidence
+
+The record proves nothing about where it came from, so your CI has to. Two inputs must come from
+outside the checkout being gated:
+
+- `--trusted-manifest <file>`: the approved version of the manifest, from the protected branch. Its
+  suite membership, gate policies, and pre-execution policy must match the candidate manifest.
+  Otherwise the decision is `BLOCK`, also when the candidate removes the policy.
+- `--prior-evidence <file>`: an artifact from a CI run on the protected branch, never from a pull
+  request run, because a pull request can change the workflow that produces it. Check that the
+  record's `commit` is the commit that run was for: the CLI accepts any ancestor of the checked-out
+  commit, so a record naming a commit of the pull request would hide the pull request's own changes.
+
+[`.github/workflows/autoeval-change-aware-gate.yml.example`](../../.github/workflows/autoeval-change-aware-gate.yml.example)
+does both for GitHub Actions. Runs on `main` record evidence. A pull request reads the approved
+manifest from the commit of `main` it is merged into, and accepts evidence only from a successful run
+for a commit of `main` that had the same `.github/` as is approved now, when the record names that
+same commit. Protect `.github/` and the manifest with `CODEOWNERS` and required code owner reviews, and
+keep `.github/` out of `allowPaths`; the CLI does not check whether a review happened. The workflow
+skips pull requests from forks, and GitHub reports a skipped job as successful even when the check is
+required, so gate such a pull request from a branch of your repository before merging it.
+
+On another CI system, copy the approved manifest and the artifact to a directory outside the
+checkout, make the same checks, and pass `--repository-id` with a stable identity, such as the
+project ID. On GitHub Actions the identity defaults to `GITHUB_REPOSITORY_ID`.
+
+Once a policy is set, a local `suite gate` needs the approved manifest as well:
+
+```bash
+git show origin/main:evals/autoeval.suite.yaml > /tmp/trusted.suite.yaml
+autoeval suite gate --manifest evals/autoeval.suite.yaml --trusted-manifest /tmp/trusted.suite.yaml
+```
+
+### 5. Changing a protected field
+
+A pull request that changes a threshold, adds or removes an eval, or changes `preExecution` is
+blocked by design: its own checks cannot approve a weaker gate. Land it through the reviewed route
+your branch protection defines for such changes. The next run on the protected branch uses the
+merged manifest as the baseline, evaluates the suite, and records new evidence.
+
+### 6. Output
+
+`ALLOW` and `BLOCK` are complete results on their own:
+
+```json
+{
+  "preExecutionDecision": "ALLOW",
+  "preExecution": {
+    "reasonCode": "ALLOWED_CHANGES_WITH_VALID_EVIDENCE",
+    "reason": "All 1 changed path(s) are allowed by preExecution.allowPaths, and the statistical PASS from 2026-01-02T03:04:05.000Z still applies.",
+    "changedPathCount": 1,
+    "priorEvidence": {
+      "file": "/tmp/evidence.json",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "evaluatedAt": "2026-01-02T03:04:05.000Z"
+    }
+  },
+  "decisionSource": "RULE_BASED"
+}
+```
+
+For `EVALUATE`, `preExecutionDecision` and `preExecution` are added to the existing suite gate
+payload, and `evidenceOutput` reports whether `--evidence-out` was written and, if not, why. In human
+output the reason is printed before the evaluations start.
+
+### 7. Limits
+
+- **Changes on the Plumloom side are not visible.** The workspace's quality standard, and the model
+  behind a model ID, can change without any change in your repository. Reading them would need an API
+  call, which `ALLOW` must not make. `evidenceMaxAgeHours` bounds how long an earlier `PASS` can hide
+  such a change, so choose an age you would accept for that.
+- **A new CLI version evaluates once**, because the version is part of the fingerprint.
+- **Evidence follows file content.** A checkout that converts line endings does not match evidence
+  recorded without the conversion, and evaluates.
+- **Pull request runs do not produce evidence**, so within one pull request every push after a
+  behavior change evaluates again.
+- **A reliability report comment from an earlier run stays as it is.** `ALLOW` and `BLOCK` do not
+  contact GitHub.
+- **Evidence contains IDs.** On a public repository, anyone signed in to GitHub can download the
+  artifact and read the workspace, evaluation, and run IDs in it.

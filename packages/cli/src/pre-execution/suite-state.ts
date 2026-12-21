@@ -82,14 +82,16 @@ async function fingerprintFile(repositoryRoot: string, path: string): Promise<Fi
   return { ok: true, file: { file, contentSha256: sha256Hex(content) }, content };
 }
 
+/** Paths come from the checkout; quoting keeps control characters out of logs. */
 function problemDetail(problem: SuiteStateProblem, path: string): string {
+  const quotedPath = JSON.stringify(path);
   switch (problem) {
     case 'input_outside_repository':
-      return `${path} is outside the Git repository, so changes to it cannot be tracked`;
+      return `${quotedPath} is outside the Git repository, so changes to it cannot be tracked`;
     case 'input_unreadable':
-      return `${path} could not be read for fingerprinting`;
+      return `${quotedPath} could not be read for fingerprinting`;
     case 'suite_outside_repository':
-      return `${path} is outside the Git repository`;
+      return `${quotedPath} is outside the Git repository`;
     case 'git_unavailable':
       return 'Git, the repository, or its HEAD commit is not available';
   }

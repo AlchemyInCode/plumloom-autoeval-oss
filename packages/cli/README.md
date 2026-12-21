@@ -32,7 +32,9 @@ node packages/cli/dist/cli.js --help
 ## Release gating in CI
 
 `suite gate` runs every eval in a manifest, compares the fetched results with the thresholds
-declared in that manifest, and exits non-zero for any verdict other than `PASS`:
+declared in that manifest, and exits non-zero for any verdict other than `PASS`. A manifest with a
+`preExecution` policy can also exit `0` without evaluating, when only allowed paths changed and
+evidence of an earlier `PASS` still applies:
 
 ```bash
 autoeval suite gate --manifest autoeval.suite.yaml

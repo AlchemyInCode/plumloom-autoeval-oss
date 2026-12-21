@@ -210,6 +210,30 @@ describe('deterministic command parsing', () => {
       },
     ],
     [
+      [
+        'suite',
+        'gate',
+        '--manifest',
+        'autoeval.suite.yaml',
+        '--trusted-manifest',
+        '/tmp/trusted.suite.yaml',
+        '--prior-evidence',
+        '/tmp/evidence.json',
+        '--evidence-out',
+        '/tmp/new-evidence.json',
+        '--repository-id',
+        ' 987654321 ',
+      ],
+      {
+        kind: 'suite-gate',
+        manifestFile: 'autoeval.suite.yaml',
+        trustedManifestFile: '/tmp/trusted.suite.yaml',
+        priorEvidenceFile: '/tmp/evidence.json',
+        evidenceOutputFile: '/tmp/new-evidence.json',
+        repositoryId: '987654321',
+      },
+    ],
+    [
       ['qs', 'create', '--input', 'qs.json'],
       {
         kind: 'quality-standard-create',
@@ -398,6 +422,22 @@ describe('deterministic command parsing', () => {
     await harness.parse(['--json', '--debug', 'whoami']);
     expect(harness.calls[0]?.options).toEqual({ json: true, debug: true });
   });
+
+  it.each(['', '   ', 'id\nwith newline', 'x'.repeat(257)])(
+    'rejects %j as an explicit repository identity',
+    async (repositoryId) => {
+      await expect(
+        parserHarness().parse([
+          'suite',
+          'gate',
+          '--manifest',
+          'm.yaml',
+          '--repository-id',
+          repositoryId,
+        ]),
+      ).rejects.toMatchObject({ kind: 'usage', code: 'INVALID_REPOSITORY_ID' });
+    },
+  );
 
   it('rejects missing required options and unknown commands', async () => {
     await expect(parserHarness().parse(['eval', 'list'])).rejects.toBeInstanceOf(CommanderError);

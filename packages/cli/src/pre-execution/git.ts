@@ -131,6 +131,8 @@ export function gitEnvironment(
     GIT_OPTIONAL_LOCKS: '0',
     GIT_TERMINAL_PROMPT: '0',
     GIT_NO_REPLACE_OBJECTS: '1',
+    // In a partial clone, a missing object is a failure here, not a download.
+    GIT_NO_LAZY_FETCH: '1',
     ...(platform === 'win32' ? { NoDefaultCurrentDirectoryInExePath: '1' } : {}),
   };
 }

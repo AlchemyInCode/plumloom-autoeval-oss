@@ -40,6 +40,11 @@ import type { ActionContext } from '../actions/context.js';
 import type { SupportedModel } from '../domain/types.js';
 import { runSuite, type SuiteSummary } from '../actions/suite.js';
 import { gateSuite, suiteGateExitError } from '../actions/suite-gate.js';
+import {
+  preExecuteSuiteGate,
+  recordSuiteEvidence,
+  type SuiteGatePreExecution,
+} from '../actions/suite-pre-execution.js';
 import { doctorExitError, runDoctor } from '../actions/doctor.js';
 import { clusterExecutionFailures, clusterSuiteFailures } from '../suite/reporting.js';
 import {
@@ -69,6 +74,7 @@ import {
 } from '../quickstart/selection.js';
 import { quickstartEvaluationName, quickstartSample } from '../quickstart/sample.js';
 import { AutoevalError } from '../errors/autoeval-error.js';
+import { resolveRepositoryId } from '../pre-execution/decision.js';
 import type { FetchImplementation, ApiDiagnostic } from '../api/client.js';
 import { SystemPollClock, type PollClock } from '../polling/clock.js';
 import { createApiActionContext } from '../runtime/action-context.js';
@@ -107,8 +113,16 @@ import {
   formatStatusProgress,
   type ProgressReporter,
 } from '../output/progress.js';
+import {
+  preExecutionFields,
+  renderEvaluationNotice,
+  renderPreExecutionSummary,
+  renderRuleBasedDecision,
+  ruleBasedResult,
+} from '../output/pre-execution.js';
 import { resolveColorMode, supportsUnicode } from '../output/splash.js';
 import { OutputWriter, type OutputStream } from '../output/writer.js';
+import { CLI_VERSION } from '../version.js';
 import type { CommandExecutor, DeterministicCommand, ExecutionOptions } from './types.js';
 
 const DEFAULT_SUITE_RUN_CONCURRENCY = 3;
@@ -625,6 +639,16 @@ export class RuntimeCommandExecutor implements CommandExecutor {
       return;
     }
 
+    // A suite that opted in to pre-execution can finish with ALLOW or BLOCK, which
+    // need neither a credential nor the network, so it is decided before both.
+    let suitePreExecution: SuiteGatePreExecution | undefined;
+    if (command.kind === 'suite-gate') {
+      suitePreExecution = await this.#decideSuiteGate(command, options);
+      if (suitePreExecution.kind === 'decided' && suitePreExecution.decision.decision === 'ALLOW') {
+        return;
+      }
+    }
+
     const credential = await resolveCredential({
       environment: this.#environment,
       store: this.#store,
@@ -933,18 +957,41 @@ export class RuntimeCommandExecutor implements CommandExecutor {
         return;
       }
       case 'suite-gate': {
-        const manifest = await readSuiteManifest(command.manifestFile);
+        if (suitePreExecution === undefined || suitePreExecution.kind === 'configuration_invalid') {
+          throw new Error('suite gate reached evaluation without a pre-execution result.');
+        }
+        if (suitePreExecution.kind === 'manifest_unusable') throw suitePreExecution.error;
+        const { manifest } = suitePreExecution;
         const summary = await this.#runSuiteFromManifest(context, manifest, command, options, {
           includeReliabilityEvidence: githubReliabilityReportingEnabled(this.#environment),
         });
         const policyByFile = new Map(manifest.entries.map((entry) => [entry.file, entry.gate]));
         const gateResult = gateSuite({ summary, policyByFile });
         const failureClusters = clusterSuiteFailures(gateResult);
-        this.#writer.writeResult(
-          { ...gateResult, failureClusters },
-          renderSuiteGateReport(gateResult, failureClusters),
-          options.json,
-        );
+        const report = renderSuiteGateReport(gateResult, failureClusters);
+        if (suitePreExecution.kind === 'not_configured') {
+          this.#writer.writeResult({ ...gateResult, failureClusters }, report, options.json);
+        } else {
+          const { decision, recording } = suitePreExecution;
+          const evidenceOutput =
+            recording === undefined
+              ? undefined
+              : await recordSuiteEvidence({
+                  recording,
+                  gate: gateResult,
+                  completedAt: this.#now(),
+                });
+          this.#writer.writeResult(
+            {
+              ...gateResult,
+              failureClusters,
+              ...preExecutionFields(decision),
+              ...(evidenceOutput === undefined ? {} : { evidenceOutput }),
+            },
+            `${report.trimEnd()}\n\n${renderPreExecutionSummary(decision, evidenceOutput)}`,
+            options.json,
+          );
+        }
         const commentResult = await publishGithubReliabilityReport({
           environment: this.#environment,
           manifestFile: command.manifestFile,
@@ -1540,6 +1587,91 @@ export class RuntimeCommandExecutor implements CommandExecutor {
     } finally {
       progress.stop();
     }
+  }
+
+  /**
+   * Decides whether an opted-in suite needs fresh evaluations. ALLOW and BLOCK
+   * are reported here as complete, rule-based results; EVALUATE returns so the
+   * existing gate runs, as it does when the suite has not opted in.
+   */
+  async #decideSuiteGate(
+    command: Extract<DeterministicCommand, { kind: 'suite-gate' }>,
+    options: ExecutionOptions,
+  ): Promise<SuiteGatePreExecution> {
+    const repositoryId = resolveRepositoryId(command.repositoryId, this.#environment);
+    const modelOverrides = {
+      ...(command.judgeModelId === undefined ? {} : { judgeModelId: command.judgeModelId }),
+      ...(command.primaryModelId === undefined ? {} : { primaryModelId: command.primaryModelId }),
+    };
+    const preExecution = await preExecuteSuiteGate({
+      manifestFile: command.manifestFile,
+      ...(command.trustedManifestFile === undefined
+        ? {}
+        : { trustedManifestFile: command.trustedManifestFile }),
+      ...(command.priorEvidenceFile === undefined
+        ? {}
+        : { priorEvidenceFile: command.priorEvidenceFile }),
+      ...(command.evidenceOutputFile === undefined
+        ? {}
+        : { evidenceOutputFile: command.evidenceOutputFile }),
+      ...(repositoryId === undefined ? {} : { repositoryId }),
+      overrides: {
+        ...(command.workspaceId === undefined ? {} : { workspaceId: command.workspaceId }),
+        ...modelOverrides,
+      },
+      backendOrigin: this.#configuration.apiBaseUrl.origin,
+      cliVersion: CLI_VERSION,
+      now: this.#now(),
+      validateEvalFile: async (file) => {
+        const configuredRun = applyModelOverrides(
+          parseConfiguredRunInput(await readConfiguredRunInput(file)),
+          modelOverrides,
+        );
+        requireModelOverridesForPublicPlaceholders(configuredRun);
+      },
+    });
+
+    if (preExecution.kind === 'manifest_unusable') return preExecution;
+    if (preExecution.kind === 'not_configured') {
+      if (
+        !options.json &&
+        (command.priorEvidenceFile !== undefined || command.evidenceOutputFile !== undefined)
+      ) {
+        this.#stderr.write(
+          'Note: preExecution is not configured, so --prior-evidence and --evidence-out have no effect.\n',
+        );
+      }
+      return preExecution;
+    }
+
+    const { decision } = preExecution;
+    if (decision.decision === 'EVALUATE') {
+      if (!options.json) {
+        const startState =
+          preExecution.kind === 'decided' ? preExecution.recording?.startState : undefined;
+        this.#stderr.write(
+          renderEvaluationNotice(
+            decision,
+            startState === undefined || startState.ok ? undefined : startState.reason,
+          ),
+        );
+      }
+      return preExecution;
+    }
+
+    this.#writer.writeResult(
+      ruleBasedResult(decision),
+      renderRuleBasedDecision(decision),
+      options.json,
+    );
+    if (preExecution.kind === 'configuration_invalid') throw preExecution.error;
+    if (decision.decision === 'BLOCK') {
+      throw new AutoevalError(`Pre-execution blocked the suite gate: ${decision.reason}`, {
+        kind: 'gate_failed',
+        code: 'PRE_EXECUTION_BLOCK',
+      });
+    }
+    return preExecution;
   }
 
   async #runSuiteFromManifest(

@@ -69,6 +69,14 @@ export type DeterministicCommand =
       staggerMs?: number;
       judgeModelId?: string;
       primaryModelId?: string;
+      /** Approved baseline manifest that a pre-execution policy is checked against. */
+      trustedManifestFile?: string;
+      /** Evidence of an earlier statistical PASS. */
+      priorEvidenceFile?: string;
+      /** Where to write evidence after a fresh statistical PASS. */
+      evidenceOutputFile?: string;
+      /** Overrides the repository identity from the CI environment. */
+      repositoryId?: string;
     }
   | { kind: 'evaluation-run-configured'; evaluationId: string; inputFile: string }
   | { kind: 'evaluation-versions'; evaluationId: string }

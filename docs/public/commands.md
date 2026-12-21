@@ -40,10 +40,10 @@ See `.env.example`. Never commit a real key.
 `0` success · `1` gate threshold not met · `2` usage error · `3` auth error ·
 `4` network/upstream/timeout · `5` run ended in a non-completed state.
 
-For `suite gate`: `0` `PASS` · `1` `FAIL` (`SUITE_GATE_FAIL`) and `INCONCLUSIVE`
-(`SUITE_GATE_INCONCLUSIVE`) · `5` `ERROR` (`SUITE_GATE_ERROR`). `FAIL` and `INCONCLUSIVE` share
-exit `1` because both block a release for a quality reason, and stay distinguishable through the
-error code, the human report, and `--json`.
+For `suite gate`: `0` `PASS` and `ALLOW` · `1` `FAIL` (`SUITE_GATE_FAIL`), `INCONCLUSIVE`
+(`SUITE_GATE_INCONCLUSIVE`), and `BLOCK` (`PRE_EXECUTION_BLOCK`) · `5` `ERROR` (`SUITE_GATE_ERROR`).
+The results that share an exit code stay distinguishable through the error code, the human report,
+and `--json`.
 
 ---
 
@@ -436,6 +436,11 @@ evals:
 ```bash
 autoeval suite gate --manifest autoeval.suite.yaml [--workspace <workspace-id>] [--judge-model-id <uuid>] [--primary-model-id <uuid>] [--concurrency 3] [--json]
 ```
+
+With a `preExecution` policy in the manifest, `suite gate` first decides whether this change needs
+fresh evaluations. A change that only touches allowed paths reuses an earlier `PASS` and exits `0`
+without submitting anything (`ALLOW`); a change to the gate itself exits `1` (`BLOCK`). See
+[change-aware gating](./release-gating.md#change-aware-gating-skip-evaluations-a-change-cannot-affect).
 
 When the gate blocks, the report ends with **failure clusters**: the distinct
 root causes behind every blocking eval, most frequent first, with a count, the

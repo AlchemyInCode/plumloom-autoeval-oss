@@ -335,6 +335,39 @@ Choose the gate by what you want:
 - **Confidence-interval-aware gating for a scenario with more than one trial:** use
   `autoeval suite gate`, even if the suite contains only one evaluation.
 
+## 5. Skip evaluations a change cannot affect
+
+A pull request that only edits documentation does not need fresh evaluations. Add a policy to the
+manifest that names the paths that may change without one:
+
+```yaml
+# evals/autoeval.suite.yaml
+preExecution:
+  allowPaths:
+    - README.md
+    - docs/**
+  evidenceMaxAgeHours: 24
+```
+
+Then use
+[`.github/workflows/autoeval-change-aware-gate.yml.example`](../../../.github/workflows/autoeval-change-aware-gate.yml.example)
+instead of the workflow from step 4, with the same secrets and variables. A push to `main` runs the
+same check and records evidence after a `PASS`; a push that only changes allowed paths keeps using the
+evidence recorded before. A pull request then gets one of three decisions:
+
+- `ALLOW`: only allowed paths changed and the evidence still applies. Nothing is submitted, and the
+  check passes.
+- `EVALUATE`: anything else. The suite runs as in step 3.
+- `BLOCK`: the pull request changes the thresholds, the eval list, or the policy itself.
+
+The workflow reads the approved manifest and the evidence only from `main`, so protect `main`,
+`.github/`, and the manifest with branch protection and `CODEOWNERS`. It skips pull requests from
+forks, which GitHub reports as success even for a required check. A local `suite gate` then also needs
+`--trusted-manifest`. The
+[change-aware gating reference](../release-gating.md#change-aware-gating-skip-evaluations-a-change-cannot-affect)
+covers path patterns, what always evaluates, how to land a change to a protected field, and limits
+such as changes to a quality standard that the CLI cannot see.
+
 ## What most often goes wrong
 
 **The manifest has no thresholds, so the gate never passes.** With no `gate` block, the gate has

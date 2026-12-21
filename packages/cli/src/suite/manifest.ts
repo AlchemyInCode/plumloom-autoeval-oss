@@ -119,10 +119,27 @@ export function parseSuiteManifest(source: string, manifestPath: string): SuiteM
   };
 }
 
-export async function readSuiteManifest(manifestPath: string): Promise<SuiteManifest> {
-  let source: string;
+/**
+ * Whether manifest text has a `preExecution` key, even if the manifest is
+ * invalid otherwise. Text that is not YAML or JSON at all answers `false`.
+ */
+export function declaresPreExecution(source: string): boolean {
   try {
-    source = await readFile(manifestPath, 'utf8');
+    const document = parseYaml(source) as unknown;
+    return typeof document === 'object' && document !== null && 'preExecution' in document;
+  } catch {
+    return false;
+  }
+}
+
+export async function readSuiteManifest(manifestPath: string): Promise<SuiteManifest> {
+  return parseSuiteManifest(await readSuiteManifestSource(manifestPath), manifestPath);
+}
+
+/** Reads manifest text without parsing it. */
+export async function readSuiteManifestSource(manifestPath: string): Promise<string> {
+  try {
+    return await readFile(manifestPath, 'utf8');
   } catch (error) {
     throw new AutoevalError(`Suite manifest was not found or could not be read: ${manifestPath}`, {
       kind: 'usage',
@@ -130,5 +147,4 @@ export async function readSuiteManifest(manifestPath: string): Promise<SuiteMani
       cause: error,
     });
   }
-  return parseSuiteManifest(source, manifestPath);
 }
