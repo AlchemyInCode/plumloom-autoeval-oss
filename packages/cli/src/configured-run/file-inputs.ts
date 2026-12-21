@@ -164,6 +164,40 @@ export async function resolveEvalFileInputs(
   return { ...root, configuration: resolved };
 }
 
+export type EvalFileInputPaths = {
+  artifactFile?: string;
+  referenceDocumentFiles: readonly string[];
+};
+
+/**
+ * Lists the files an eval file references, resolved exactly as
+ * `resolveEvalFileInputs` resolves them. Change-aware gating uses this to
+ * fingerprint the inputs and to treat a change to any of them as
+ * behavior-changing. Call it only on an eval file that already passed
+ * validation; malformed references are skipped here, not reported.
+ */
+export function listEvalFileInputPaths(
+  parsedJson: unknown,
+  baseDirectory: string,
+): EvalFileInputPaths {
+  const root = asRecord(parsedJson);
+  const configuration = root === undefined ? undefined : asRecord(root.configuration);
+  if (configuration === undefined) return { referenceDocumentFiles: [] };
+
+  const artifactFile = configuration.artifactFile;
+  const referenceDocumentFiles = Array.isArray(configuration.referenceDocumentFiles)
+    ? (configuration.referenceDocumentFiles as unknown[])
+    : [];
+  return {
+    ...(typeof artifactFile === 'string' && artifactFile.trim() !== ''
+      ? { artifactFile: resolveAgainst(baseDirectory, artifactFile) }
+      : {}),
+    referenceDocumentFiles: referenceDocumentFiles
+      .filter((entry): entry is string => typeof entry === 'string' && entry.trim() !== '')
+      .map((entry) => resolveAgainst(baseDirectory, entry)),
+  };
+}
+
 /** Reads an eval file from disk and expands any file references it declares. */
 export async function readEvalFile(path: string): Promise<unknown> {
   let content: string;
