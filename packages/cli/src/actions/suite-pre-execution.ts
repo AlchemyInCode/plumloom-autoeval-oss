@@ -1,4 +1,8 @@
+import { resolve } from 'node:path';
+
+import type { InputReadObserver } from '../configured-run/file-inputs.js';
 import { decidePreExecution, type PreExecutionDecision } from '../pre-execution/decision.js';
+import { sha256Hex } from '../pre-execution/fingerprint.js';
 import { buildSuiteEvidence } from '../pre-execution/evidence.js';
 import {
   assertEvidenceOutputWritable,
@@ -44,13 +48,25 @@ export type SuiteGatePreExecutionInput = {
   git?: GitRunner;
 };
 
+/** One file an eval read while it ran: its absolute path and the SHA-256 of its bytes. */
+export type InputRead = { path: string; sha256: string };
+
 /** What a later evidence record will describe, captured before the evaluations start. */
 export type EvidenceRecording = {
   outputFile: string;
   repositoryId: string | undefined;
   stateRequest: SuiteStateRequest;
   startState: { ok: true; state: SuiteState } | { ok: false; reason: string };
+  /** Filled in by `observeInputReads` while the evaluations run. */
+  inputReads: InputRead[];
 };
+
+/** Records every file the evals read, so evidence is only written for what was evaluated. */
+export function observeInputReads(recording: EvidenceRecording): InputReadObserver {
+  return (path, content) => {
+    recording.inputReads.push({ path: resolve(path), sha256: sha256Hex(content) });
+  };
+}
 
 export type SuiteGatePreExecution =
   /** The suite has no policy; the existing gate runs with this reading of the manifest. */
@@ -181,6 +197,7 @@ export async function preExecuteSuiteGate(
       repositoryId: input.repositoryId,
       stateRequest,
       startState: await captureStartState(stateRequest, input.repositoryId),
+      inputReads: [],
     },
   };
 }
@@ -192,6 +209,20 @@ function describesSameCheckout(start: SuiteState, end: SuiteState): boolean {
     start.suiteFile === end.suiteFile &&
     start.configurationFingerprint === end.configurationFingerprint
   );
+}
+
+/**
+ * `true` when the evals read exactly the bytes the start state fingerprinted:
+ * every read matches, and every fingerprinted file was read. Comparing only the
+ * start and end of the run would miss a file edited and restored in between.
+ */
+function evaluatedRecordedInputs(start: SuiteState, reads: readonly InputRead[]): boolean {
+  const readPaths = new Set<string>();
+  for (const read of reads) {
+    if (start.inputDigests.get(read.path) !== read.sha256) return false;
+    readPaths.add(read.path);
+  }
+  return [...start.inputDigests.keys()].every((path) => readPaths.has(path));
 }
 
 function errorCode(error: unknown): string | undefined {
@@ -229,6 +260,9 @@ export async function recordSuiteEvidence(input: {
   const endState = await collectSuiteState(recording.stateRequest);
   if (!endState.ok || !describesSameCheckout(startState, endState.state)) {
     return notWritten('the checkout changed while the evaluations were running');
+  }
+  if (!evaluatedRecordedInputs(startState, recording.inputReads)) {
+    return notWritten('an eval input changed while the evaluations were running');
   }
 
   const production = buildSuiteEvidence({

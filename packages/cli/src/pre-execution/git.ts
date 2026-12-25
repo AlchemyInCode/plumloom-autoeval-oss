@@ -222,9 +222,14 @@ function splitOnNul(output: Buffer): Buffer[] {
   return fields;
 }
 
+/**
+ * Decodes Git output exactly. `ignoreBOM` keeps a leading U+FEFF: by default
+ * TextDecoder drops it, which would turn the path `\uFEFFdocs/a.md` into
+ * `docs/a.md`, a different file.
+ */
 function decodeUtf8(bytes: Uint8Array): string | undefined {
   try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
     return undefined;
   }
@@ -412,8 +417,8 @@ export async function openGitRepository(
   if (gitRunner === undefined) return undefined;
   const result = await gitRunner(directory, ['rev-parse', '--show-toplevel']);
   if (result.kind !== 'exited' || result.exitCode !== 0) return undefined;
-  const reported = result.stdout.toString('utf8').replace(/\r?\n$/, '');
-  if (reported === '') return undefined;
+  const reported = decodeUtf8(result.stdout)?.replace(/\r?\n$/, '');
+  if (reported === undefined || reported === '') return undefined;
   const root = await realpathOrUndefined(reported);
   return root === undefined ? undefined : new GitRepository(root, gitRunner);
 }

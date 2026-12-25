@@ -41,6 +41,7 @@ import type { SupportedModel } from '../domain/types.js';
 import { runSuite, type SuiteSummary } from '../actions/suite.js';
 import { gateSuite, suiteGateExitError } from '../actions/suite-gate.js';
 import {
+  observeInputReads,
   preExecuteSuiteGate,
   recordSuiteEvidence,
   type SuiteGatePreExecution,
@@ -65,7 +66,7 @@ import {
   parseConfiguredRunInput,
   requireModelOverridesForPublicPlaceholders,
 } from '../configured-run/validation.js';
-import { resolveEvalFileInputs } from '../configured-run/file-inputs.js';
+import { resolveEvalFileInputs, type InputReadObserver } from '../configured-run/file-inputs.js';
 import { ReadlineChoicePrompt, type ChoicePrompt } from '../quickstart/prompt.js';
 import {
   enabledModels,
@@ -461,10 +462,15 @@ async function readQualityStandardInput(inputFile: string): Promise<QualityStand
 
 export { parseConfiguredRunInput } from '../configured-run/validation.js';
 
-async function readConfiguredRunInput(inputFile: string): Promise<unknown> {
+async function readConfiguredRunInput(
+  inputFile: string,
+  onRead?: InputReadObserver,
+): Promise<unknown> {
   let inputFileContent: string;
   try {
-    inputFileContent = await readFile(inputFile, 'utf8');
+    const bytes = await readFile(inputFile);
+    onRead?.(inputFile, bytes);
+    inputFileContent = bytes.toString('utf8');
   } catch (error) {
     throw new AutoevalError(
       `Configured run input file was not found or could not be read: ${inputFile}`,
@@ -486,7 +492,7 @@ async function readConfiguredRunInput(inputFile: string): Promise<unknown> {
       cause: error,
     });
   }
-  return resolveEvalFileInputs(parsedJson, dirname(resolve(inputFile)));
+  return resolveEvalFileInputs(parsedJson, dirname(resolve(inputFile)), onRead);
 }
 
 const gateThresholdsFileSchema = z
@@ -647,6 +653,8 @@ export class RuntimeCommandExecutor implements CommandExecutor {
       if (suitePreExecution.kind === 'decided' && suitePreExecution.decision.decision === 'ALLOW') {
         return;
       }
+      // --decision-only has already reported EVALUATE and never reads the key.
+      if (command.decisionOnly === true) return;
     }
 
     const credential = await resolveCredential({
@@ -962,8 +970,13 @@ export class RuntimeCommandExecutor implements CommandExecutor {
         }
         if (suitePreExecution.kind === 'manifest_unusable') throw suitePreExecution.error;
         const { manifest } = suitePreExecution;
+        const evidenceRecording =
+          suitePreExecution.kind === 'decided' ? suitePreExecution.recording : undefined;
         const summary = await this.#runSuiteFromManifest(context, manifest, command, options, {
           includeReliabilityEvidence: githubReliabilityReportingEnabled(this.#environment),
+          ...(evidenceRecording === undefined
+            ? {}
+            : { onInputRead: observeInputReads(evidenceRecording) }),
         });
         const policyByFile = new Map(manifest.entries.map((entry) => [entry.file, entry.gate]));
         const gateResult = gateSuite({ summary, policyByFile });
@@ -1598,6 +1611,13 @@ export class RuntimeCommandExecutor implements CommandExecutor {
     command: Extract<DeterministicCommand, { kind: 'suite-gate' }>,
     options: ExecutionOptions,
   ): Promise<SuiteGatePreExecution> {
+    const decisionOnly = command.decisionOnly === true;
+    if (decisionOnly && command.evidenceOutputFile !== undefined) {
+      throw new AutoevalError(
+        '--decision-only cannot be combined with --evidence-out: nothing is evaluated, so there is no evidence to write.',
+        { kind: 'usage', code: 'DECISION_ONLY_WITH_EVIDENCE_OUT' },
+      );
+    }
     const repositoryId = resolveRepositoryId(command.repositoryId, this.#environment);
     const modelOverrides = {
       ...(command.judgeModelId === undefined ? {} : { judgeModelId: command.judgeModelId }),
@@ -1631,8 +1651,18 @@ export class RuntimeCommandExecutor implements CommandExecutor {
       },
     });
 
-    if (preExecution.kind === 'manifest_unusable') return preExecution;
+    if (preExecution.kind === 'manifest_unusable') {
+      // Without --decision-only the error waits for the existing credential check.
+      if (decisionOnly) throw preExecution.error;
+      return preExecution;
+    }
     if (preExecution.kind === 'not_configured') {
+      if (decisionOnly) {
+        throw new AutoevalError(
+          '--decision-only needs a suite manifest with a preExecution policy, or a --trusted-manifest that has one.',
+          { kind: 'usage', code: 'PRE_EXECUTION_NOT_CONFIGURED' },
+        );
+      }
       if (
         !options.json &&
         (command.priorEvidenceFile !== undefined || command.evidenceOutputFile !== undefined)
@@ -1645,7 +1675,7 @@ export class RuntimeCommandExecutor implements CommandExecutor {
     }
 
     const { decision } = preExecution;
-    if (decision.decision === 'EVALUATE') {
+    if (decision.decision === 'EVALUATE' && !decisionOnly) {
       if (!options.json) {
         const startState =
           preExecution.kind === 'decided' ? preExecution.recording?.startState : undefined;
@@ -1685,7 +1715,11 @@ export class RuntimeCommandExecutor implements CommandExecutor {
       primaryModelId?: string;
     },
     options: ExecutionOptions,
-    reporting: { includeReliabilityEvidence?: boolean } = {},
+    reporting: {
+      includeReliabilityEvidence?: boolean;
+      /** Sees every file the evals read, for a suite that may record evidence. */
+      onInputRead?: InputReadObserver;
+    } = {},
   ): Promise<SuiteSummary> {
     const progress = this.#createProgressReporter('Suite', options);
     try {
@@ -1694,7 +1728,7 @@ export class RuntimeCommandExecutor implements CommandExecutor {
         workspaceId: command.workspaceId ?? manifest.workspaceId,
         inputFiles: manifest.evalFiles,
         loadEvalFile: async (inputFile) =>
-          parseConfiguredRunInput(await readConfiguredRunInput(inputFile)),
+          parseConfiguredRunInput(await readConfiguredRunInput(inputFile, reporting.onInputRead)),
         clock: this.#clock,
         pollIntervalMs: this.#configuration.pollIntervalMs,
         pollTimeoutMs: this.#configuration.pollTimeoutMs,

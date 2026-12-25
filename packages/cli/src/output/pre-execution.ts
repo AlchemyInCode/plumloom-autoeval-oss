@@ -66,6 +66,9 @@ export function renderRuleBasedDecision(decision: PreExecutionDecision): string 
     renderMetadata(entries).trimEnd(),
     '',
     'No evaluation was submitted. This is a rule-based decision, not a statistical verdict.',
+    ...(decision.decision === 'EVALUATE'
+      ? ['The suite needs fresh evaluations: run suite gate without --decision-only.']
+      : []),
     '',
   ].join('\n');
 }

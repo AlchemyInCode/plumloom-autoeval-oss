@@ -420,6 +420,21 @@ describe('pre-execution EVALUATE for unverifiable checkouts', { timeout: 60_000 
 
     expect(decision.reasonCode).toBe('GIT_UNAVAILABLE');
   });
+
+  it('recognizes evidence inside the checkout even when Git cannot report the root', async () => {
+    const repository = await createSuiteRepository();
+    const priorEvidenceFile = await writeEvidence(repository);
+    const insideCheckout = repository.path('evidence.json');
+    await writeFile(insideCheckout, await readFile(priorEvidenceFile, 'utf8'), 'utf8');
+    const unavailableGit: GitRunner = () =>
+      Promise.resolve({ kind: 'failed', reason: 'git_unavailable' });
+
+    const decision = decisionOf(
+      await decide(repository, { priorEvidenceFile: insideCheckout, git: unavailableGit }),
+    );
+
+    expect(decision.reasonCode).toBe('EVIDENCE_INSIDE_CHECKOUT');
+  });
 });
 
 describe('pre-execution fingerprint', { timeout: 60_000 }, () => {
@@ -499,6 +514,33 @@ describe('pre-execution BLOCK', { timeout: 60_000 }, () => {
       await decide(repository, { trustedManifestFile: manifestPath(repository) }),
     );
     expect(decision.reasonCode).toBe('TRUSTED_MANIFEST_INSIDE_CHECKOUT');
+  });
+
+  it('still blocks a trusted manifest inside the checkout when Git cannot report the root', async () => {
+    const repository = await createSuiteRepository();
+    const unavailableGit: GitRunner = () =>
+      Promise.resolve({ kind: 'failed', reason: 'git_unavailable' });
+
+    const decision = decisionOf(
+      await decide(repository, {
+        trustedManifestFile: manifestPath(repository),
+        git: unavailableGit,
+      }),
+    );
+
+    expect(decision).toMatchObject({
+      decision: 'BLOCK',
+      reasonCode: 'TRUSTED_MANIFEST_INSIDE_CHECKOUT',
+    });
+  });
+
+  it('blocks when nothing shows where the checkout being gated starts', async () => {
+    const repository = await createSuiteRepository();
+    await rm(join(repository.root, '.git'), { recursive: true, force: true });
+
+    const decision = decisionOf(await decide(repository));
+
+    expect(decision).toMatchObject({ decision: 'BLOCK', reasonCode: 'CHECKOUT_ROOT_UNAVAILABLE' });
   });
 
   it('blocks removal of a policy that the trusted manifest enables', async () => {
@@ -694,22 +736,56 @@ describe('pre-execution guards that need a specific setup', { timeout: 60_000 },
     expect(decision.reasonCode).toBe('CHECKOUT_NOT_CLEAN');
   });
 
-  it('evaluates when an eval references a file outside the repository', async () => {
-    const repository = await createSuiteRepository();
-    const priorEvidenceFile = await writeEvidence(repository);
-    const outside = join(await temporaryDirectory('autoeval-outside-'), 'policy.md');
-    await writeFile(outside, '# Policy kept elsewhere\n', 'utf8');
-    const evalFile = JSON.parse(evalFileContent()) as {
-      configuration: { referenceDocumentFiles: string[] };
-    };
-    evalFile.configuration.referenceDocumentFiles = [outside];
-    await repository.write('evals/support.autoeval.json', `${JSON.stringify(evalFile, null, 2)}\n`);
-    repository.commit('Reference a file outside the repository');
+  it.each([
+    ['with', true],
+    ['without', false],
+  ])(
+    'blocks an eval that reads a file outside the checkout, %s prior evidence',
+    async (_label, withEvidence) => {
+      const repository = await createSuiteRepository();
+      const priorEvidenceFile = withEvidence ? await writeEvidence(repository) : undefined;
+      const outside = join(await temporaryDirectory('autoeval-outside-'), 'policy.md');
+      await writeFile(outside, '# Policy kept elsewhere\n', 'utf8');
+      const evalFile = JSON.parse(evalFileContent()) as {
+        configuration: { referenceDocumentFiles: string[] };
+      };
+      evalFile.configuration.referenceDocumentFiles = [outside];
+      await repository.write(
+        'evals/support.autoeval.json',
+        `${JSON.stringify(evalFile, null, 2)}\n`,
+      );
+      repository.commit('Reference a file outside the repository');
 
-    const decision = decisionOf(await decide(repository, { priorEvidenceFile }));
+      const decision = decisionOf(await decide(repository, { priorEvidenceFile }));
 
-    expect(decision.reasonCode).toBe('INPUT_OUTSIDE_REPOSITORY');
-  });
+      expect(decision).toMatchObject({ decision: 'BLOCK', reasonCode: 'INPUT_OUTSIDE_CHECKOUT' });
+      expect(decision.reason).toContain(JSON.stringify(outside));
+    },
+  );
+
+  // A file link needs extra rights on Windows; the Linux CI job runs this.
+  it.runIf(process.platform !== 'win32')(
+    'blocks an eval input that links to a file outside the checkout',
+    async () => {
+      const repository = await createSuiteRepository();
+      const outside = join(await temporaryDirectory('autoeval-outside-'), 'environ');
+      await writeFile(outside, 'SECRET=value\n', 'utf8');
+      await symlink(outside, repository.path('docs/policy/linked.md'));
+      const evalFile = JSON.parse(evalFileContent()) as {
+        configuration: { referenceDocumentFiles: string[] };
+      };
+      evalFile.configuration.referenceDocumentFiles = ['../docs/policy/linked.md'];
+      await repository.write(
+        'evals/support.autoeval.json',
+        `${JSON.stringify(evalFile, null, 2)}\n`,
+      );
+      repository.commit('Reference a linked file');
+
+      const decision = decisionOf(await decide(repository));
+
+      expect(decision).toMatchObject({ decision: 'BLOCK', reasonCode: 'INPUT_OUTSIDE_CHECKOUT' });
+    },
+  );
 
   it('evaluates when a referenced input cannot be read for fingerprinting', async () => {
     const repository = await createSuiteRepository();

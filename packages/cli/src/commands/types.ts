@@ -77,6 +77,8 @@ export type DeterministicCommand =
       evidenceOutputFile?: string;
       /** Overrides the repository identity from the CI environment. */
       repositoryId?: string;
+      /** Report the pre-execution decision and stop: no key, no network, no evaluation. */
+      decisionOnly?: boolean;
     }
   | { kind: 'evaluation-run-configured'; evaluationId: string; inputFile: string }
   | { kind: 'evaluation-versions'; evaluationId: string }

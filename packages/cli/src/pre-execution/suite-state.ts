@@ -46,6 +46,11 @@ export type SuiteState = {
   evalFiles: readonly string[];
   /** Repository-relative paths of eval files and every file they reference. */
   inputPaths: ReadonlySet<string>;
+  /**
+   * SHA-256 of each fingerprinted file, keyed by the absolute path an eval
+   * reads it through (not resolved through symbolic links).
+   */
+  inputDigests: ReadonlyMap<string, string>;
   configurationFingerprint: string;
 };
 
@@ -131,6 +136,20 @@ export async function collectSuiteState(request: SuiteStateRequest): Promise<Sui
 
   const evals: FingerprintedEval[] = [];
   const inputPaths = new Set<string>();
+  const inputDigests = new Map<string, string>();
+  /** `false` when a file read twice gave different bytes. */
+  const recordDigest = (path: string, file: FingerprintedFile): boolean => {
+    const key = resolve(path);
+    const known = inputDigests.get(key);
+    inputDigests.set(key, file.contentSha256);
+    return known === undefined || known === file.contentSha256;
+  };
+  const changedWhileRead = (path: string): SuiteStateOutcome => ({
+    ok: false,
+    problem: 'input_unreadable',
+    detail: problemDetail('input_unreadable', path),
+  });
+
   for (const entry of request.manifest.entries) {
     const evalOutcome = await fingerprintFile(repository.root, entry.file);
     if (!evalOutcome.ok) {
@@ -140,6 +159,7 @@ export async function collectSuiteState(request: SuiteStateRequest): Promise<Sui
         detail: problemDetail(evalOutcome.problem, entry.file),
       };
     }
+    if (!recordDigest(entry.file, evalOutcome.file)) return changedWhileRead(entry.file);
     inputPaths.add(evalOutcome.file.file);
 
     let parsed: unknown;
@@ -165,6 +185,9 @@ export async function collectSuiteState(request: SuiteStateRequest): Promise<Sui
           detail: problemDetail(outcome.problem, references.artifactFile),
         };
       }
+      if (!recordDigest(references.artifactFile, outcome.file)) {
+        return changedWhileRead(references.artifactFile);
+      }
       artifactFile = outcome.file;
       inputPaths.add(outcome.file.file);
     }
@@ -179,6 +202,7 @@ export async function collectSuiteState(request: SuiteStateRequest): Promise<Sui
           detail: problemDetail(outcome.problem, path),
         };
       }
+      if (!recordDigest(path, outcome.file)) return changedWhileRead(path);
       referenceDocumentFiles.push(outcome.file);
       inputPaths.add(outcome.file.file);
     }
@@ -209,6 +233,7 @@ export async function collectSuiteState(request: SuiteStateRequest): Promise<Sui
       suiteFile,
       evalFiles: evals.map((entry) => entry.file),
       inputPaths,
+      inputDigests,
       configurationFingerprint,
     },
   };

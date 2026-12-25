@@ -59,6 +59,15 @@ describe('raw diff parsing', () => {
   it('reads an empty diff as no changes', () => {
     expect(parseRawDiff(Buffer.alloc(0))).toEqual([]);
   });
+
+  it('keeps a leading byte order mark, so a path is never read as a different one', () => {
+    const output = Buffer.from(
+      `:000000 100644 ${'0'.repeat(40)} ${'c'.repeat(40)} A\0\uFEFFdocs/notes.md\0`,
+    );
+    expect(parseRawDiff(output)).toEqual([
+      { status: 'A', sourceMode: '000000', destinationMode: '100644', path: '\uFEFFdocs/notes.md' },
+    ]);
+  });
 });
 
 describe('Git failures fall back to unknown', () => {
@@ -159,6 +168,16 @@ describe('Git repository reads', { timeout: 60_000 }, () => {
     const directory = await temporaryDirectory('autoeval-not-git-');
     expect(await openGitRepository(directory)).toBeUndefined();
   });
+
+  it('treats a repository root that Git reports in invalid UTF-8 as no repository', async () => {
+    const directory = await temporaryDirectory('autoeval-root-');
+    const runner = fixedRunner({
+      kind: 'exited',
+      exitCode: 0,
+      stdout: Buffer.concat([Buffer.from(directory), Buffer.from([0xff, 0x0a])]),
+    });
+    expect(await openGitRepository(directory, runner)).toBeUndefined();
+  });
 });
 
 describe('tree listing and blob parsing', () => {
@@ -177,6 +196,20 @@ describe('tree listing and blob parsing', () => {
     expect(parseBlobBatch(Buffer.from(`${blob} blob 7\n../docs\n${blob} blob 2\nab\n`), 2)).toEqual(
       ['../docs', 'ab'],
     );
+  });
+
+  it('keeps a leading byte order mark in tree paths and link targets', () => {
+    const blob = 'b'.repeat(40);
+    expect(parseTreeListing(Buffer.from(`120000 blob ${blob}\t\uFEFFsrc/link\x00`))).toEqual([
+      { mode: '120000', objectId: blob, path: '\uFEFFsrc/link' },
+    ]);
+    const target = Buffer.from('\uFEFF../docs');
+    const batch = Buffer.concat([
+      Buffer.from(`${blob} blob ${target.length}\n`),
+      target,
+      Buffer.from('\n'),
+    ]);
+    expect(parseBlobBatch(batch, 1)).toEqual(['\uFEFF../docs']);
   });
 
   it('refuses batches it cannot read safely', () => {

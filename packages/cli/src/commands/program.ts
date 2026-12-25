@@ -516,6 +516,10 @@ export function createProgram(
       '--repository-id <repository-id>',
       'stable repository identity for evidence; defaults to GITHUB_REPOSITORY_ID',
     )
+    .option(
+      '--decision-only',
+      'print the pre-execution decision and stop, without the key, the network, or evaluations',
+    )
     .action(
       async (
         options: {
@@ -529,6 +533,7 @@ export function createProgram(
           priorEvidence?: string;
           evidenceOut?: string;
           repositoryId?: string;
+          decisionOnly?: boolean;
         },
         command: Command,
       ) => {
@@ -563,6 +568,7 @@ export function createProgram(
               ? {}
               : { evidenceOutputFile: options.evidenceOut }),
             ...(repositoryId === undefined ? {} : { repositoryId }),
+            ...(options.decisionOnly === true ? { decisionOnly: true } : {}),
           },
           executionOptions(command),
         );

@@ -1,11 +1,13 @@
-import { lstat, open, realpath } from 'node:fs/promises';
+import { lstat, open, readFile, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path';
 
+import { listEvalFileInputPaths } from '../configured-run/file-inputs.js';
 import { AutoevalError } from '../errors/autoeval-error.js';
 import { readSuiteManifest, type SuiteManifest } from '../suite/manifest.js';
 import { MAX_EVIDENCE_BYTES, parseSuiteEvidence } from './evidence.js';
 import {
   SYMBOLIC_LINK_MODE,
+  findEnclosingCheckout,
   isInsideDirectory,
   openGitRepository,
   resolveGitRunner,
@@ -36,7 +38,8 @@ import {
  *   1. No policy in the candidate or trusted manifest: not configured.
  *   2. Invalid eval configuration: the existing validation error (exit 2).
  *   3. Trusted manifest missing, unusable, inside the checkout, or different
- *      on a protected field: BLOCK.
+ *      on a protected field, no way to tell where the checkout starts, or an
+ *      eval file or the file it references outside the checkout: BLOCK.
  *   4. Evidence missing, inside the checkout, unreadable, malformed, of
  *      another version, without a repository identity to match, for another
  *      repository, workspace or suite, not covering every eval, from the
@@ -59,7 +62,9 @@ export type PreExecutionReasonCode =
   | 'TRUSTED_MANIFEST_MISSING'
   | 'TRUSTED_MANIFEST_INVALID'
   | 'TRUSTED_MANIFEST_INSIDE_CHECKOUT'
+  | 'CHECKOUT_ROOT_UNAVAILABLE'
   | 'PROTECTED_FIELDS_CHANGED'
+  | 'INPUT_OUTSIDE_CHECKOUT'
   | 'EVIDENCE_NOT_PROVIDED'
   | 'EVIDENCE_INSIDE_CHECKOUT'
   | 'EVIDENCE_UNREADABLE'
@@ -210,13 +215,22 @@ async function gitRunnerFor(request: PreExecutionRequest): Promise<GitRunner | u
   }
 }
 
-async function findRepositoryRoot(
+/**
+ * Where the checkout being gated starts: Git's top level when it contains the
+ * manifest, otherwise the nearest directory above the manifest that holds a
+ * `.git` entry. `undefined` when neither exists, so the caller cannot mistake
+ * an unknown boundary for a file being outside the checkout.
+ */
+async function findCheckoutRoot(
   manifestFile: string,
   runner: GitRunner | undefined,
 ): Promise<string | undefined> {
-  if (runner === undefined) return undefined;
   try {
-    return (await openGitRepository(dirname(await realpath(manifestFile)), runner))?.root;
+    const manifestDirectory = dirname(await realpath(manifestFile));
+    const fromGit =
+      runner === undefined ? undefined : (await openGitRepository(manifestDirectory, runner))?.root;
+    if (fromGit !== undefined && isInsideDirectory(fromGit, manifestDirectory)) return fromGit;
+    return await findEnclosingCheckout(manifestDirectory);
   } catch {
     return undefined;
   }
@@ -233,6 +247,48 @@ async function isInsideRepository(repositoryRoot: string, file: string): Promise
 /** Paths come from the checkout under evaluation; quoting keeps control characters out of logs. */
 function quote(path: string): string {
   return JSON.stringify(path);
+}
+
+/** `true` when `path` resolves, through any links, to somewhere inside `checkoutRoot`. */
+async function resolvesInside(checkoutRoot: string, path: string): Promise<boolean> {
+  let target: string;
+  try {
+    target = await realpath(path);
+  } catch {
+    // Validation has read every input already; a file gone since is judged by where it was named.
+    target = resolve(path);
+  }
+  return isInsideDirectory(checkoutRoot, target);
+}
+
+/**
+ * The first eval file or file an eval references that lies outside the
+ * checkout, or `undefined`. Such a file is not reviewed with the change and
+ * can be anything on the CI machine, such as the process environment that
+ * holds the API key, so it must never be read for an evaluation.
+ */
+async function findInputOutsideCheckout(
+  manifest: SuiteManifest,
+  checkoutRoot: string,
+): Promise<string | undefined> {
+  for (const evalFile of manifest.evalFiles) {
+    if (!(await resolvesInside(checkoutRoot, evalFile))) return evalFile;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(await readFile(evalFile, 'utf8')) as unknown;
+    } catch {
+      continue; // Validation already reported an eval file that cannot be read.
+    }
+    const references = listEvalFileInputPaths(parsed, dirname(resolve(evalFile)));
+    const inputs = [
+      ...(references.artifactFile === undefined ? [] : [references.artifactFile]),
+      ...references.referenceDocumentFiles,
+    ];
+    for (const input of inputs) {
+      if (!(await resolvesInside(checkoutRoot, input))) return input;
+    }
+  }
+  return undefined;
 }
 
 function isMissingPath(error: unknown): boolean {
@@ -414,8 +470,14 @@ export async function decidePreExecution(
   }
 
   const gitRunner = await gitRunnerFor(request);
-  const repositoryRoot = await findRepositoryRoot(request.manifestFile, gitRunner);
-  if (repositoryRoot !== undefined && (await isInsideRepository(repositoryRoot, trustedFile))) {
+  const checkoutRoot = await findCheckoutRoot(request.manifestFile, gitRunner);
+  if (checkoutRoot === undefined) {
+    return block(
+      'CHECKOUT_ROOT_UNAVAILABLE',
+      'Neither Git nor a .git entry shows where the checkout being gated starts, so the trusted manifest cannot be shown to be outside it.',
+    );
+  }
+  if (await isInsideRepository(checkoutRoot, trustedFile)) {
     return block(
       'TRUSTED_MANIFEST_INSIDE_CHECKOUT',
       'The trusted manifest is inside the checkout being gated. Supply a copy of the approved base manifest stored outside the checkout.',
@@ -433,11 +495,19 @@ export async function decidePreExecution(
   const policy = trusted.manifest.preExecution;
   if (policy === undefined) return { configured: false };
 
+  const outsideInput = await findInputOutsideCheckout(request.manifest, checkoutRoot);
+  if (outsideInput !== undefined) {
+    return block(
+      'INPUT_OUTSIDE_CHECKOUT',
+      `${quote(outsideInput)} is outside the checkout being gated. An eval may only read files that are reviewed with the change, so a file from elsewhere on this machine is never sent for evaluation.`,
+    );
+  }
+
   const evidenceFile = request.priorEvidenceFile;
   if (evidenceFile === undefined) {
     return evaluate('EVIDENCE_NOT_PROVIDED', 'No --prior-evidence was supplied.');
   }
-  if (repositoryRoot !== undefined && (await isInsideRepository(repositoryRoot, evidenceFile))) {
+  if (await isInsideRepository(checkoutRoot, evidenceFile)) {
     return evaluate(
       'EVIDENCE_INSIDE_CHECKOUT',
       'The evidence file is inside the checkout being gated. Only evidence from a trusted CI run, stored outside the checkout, is reused.',

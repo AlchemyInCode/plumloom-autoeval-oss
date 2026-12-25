@@ -234,6 +234,23 @@ describe('deterministic command parsing', () => {
       },
     ],
     [
+      [
+        'suite',
+        'gate',
+        '--manifest',
+        'autoeval.suite.yaml',
+        '--trusted-manifest',
+        '/tmp/trusted.suite.yaml',
+        '--decision-only',
+      ],
+      {
+        kind: 'suite-gate',
+        manifestFile: 'autoeval.suite.yaml',
+        trustedManifestFile: '/tmp/trusted.suite.yaml',
+        decisionOnly: true,
+      },
+    ],
+    [
       ['qs', 'create', '--input', 'qs.json'],
       {
         kind: 'quality-standard-create',

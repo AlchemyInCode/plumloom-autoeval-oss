@@ -19,6 +19,7 @@ import {
   REPOSITORY_ID,
   WORKSPACE_ID,
   createSuiteRepository,
+  evalFileContent,
   manifestPath,
   removeTemporaryDirectories,
   temporaryDirectory,
@@ -336,6 +337,23 @@ describe('suite gate EVALUATE', { timeout: 60_000 }, () => {
     expect(run.result).not.toHaveProperty('decisionSource');
   });
 
+  it('reads a path that starts with a byte order mark as itself, not as an allowed path', async () => {
+    const suite = await evaluateMainBranch();
+    // The invisible U+FEFF makes this a top-level directory other than docs/.
+    await suite.repository.write('\uFEFFdocs/notes.md', '# Notes\n');
+    suite.repository.commit('Add notes beside the docs');
+    const backend = createEvaluationBackend({ score: 4.5 });
+
+    const run = await gateWithCredentials(suite, backend);
+
+    expect(run.error).toBeUndefined();
+    expect(backend.submittedRuns()).toBe(1);
+    expect(run.result).toMatchObject({
+      preExecutionDecision: 'EVALUATE',
+      preExecution: { reasonCode: 'CHANGE_NOT_ALLOWED' },
+    });
+  });
+
   it('still posts the reliability report for a pull request', async () => {
     const suite = await evaluateMainBranch();
     await suite.repository.write('src/prompt.ts', "export const prompt = 'Be brief.';\n");
@@ -528,6 +546,59 @@ describe('suite gate evidence output', { timeout: 60_000 }, () => {
     expect(await fileExists(evidenceOutputFile)).toBe(false);
   });
 
+  it('is withheld when an eval input changes and changes back while the evaluations run', async () => {
+    const twoEvalSuite = GATED_SUITE.replace(
+      '  - ./evals/support.autoeval.json\n',
+      '  - ./evals/support.autoeval.json\n  - ./evals/second.autoeval.json\n',
+    );
+    const repository = await createSuiteRepository();
+    // Both evals read the same reference document.
+    await repository.write('evals/second.autoeval.json', evalFileContent());
+    await repository.write('autoeval.suite.yaml', twoEvalSuite);
+    repository.commit('Gate two evals');
+    const reference = 'docs/policy/refund.md';
+    const original = await readFile(repository.path(reference), 'utf8');
+    const evidenceOutputFile = join(
+      await temporaryDirectory('autoeval-evidence-'),
+      'evidence.json',
+    );
+    const backend: EvaluationBackend = createEvaluationBackend({
+      score: 4.5,
+      onStatusPolled: async () => {
+        // While the first eval runs, the second has not read its inputs yet:
+        // it reads the edited policy, which is put back before the run ends.
+        const edited = backend.submittedRuns() === 1;
+        await repository.write(
+          reference,
+          edited ? '# Refund policy\nRefunds take 90 days.\n' : original,
+        );
+      },
+    });
+
+    const run = await runSuiteGate({
+      repository,
+      command: {
+        trustedManifestFile: await writeTrustedManifest(twoEvalSuite),
+        evidenceOutputFile,
+        concurrency: 1,
+      },
+      environment: CREDENTIAL_ENVIRONMENT,
+      fetchImplementation: backend.fetchImplementation,
+    });
+
+    expect(run.error).toBeUndefined();
+    expect(backend.submittedRuns()).toBe(2);
+    expect(await readFile(repository.path(reference), 'utf8')).toBe(original);
+    expect(run.result).toMatchObject({
+      suiteDecision: 'PASS',
+      evidenceOutput: {
+        written: false,
+        reason: 'an eval input changed while the evaluations were running',
+      },
+    });
+    expect(await fileExists(evidenceOutputFile)).toBe(false);
+  });
+
   it('never replaces a file that appears while the evaluations run', async () => {
     const evidenceOutputFile = join(await temporaryDirectory('autoeval-evidence-'), 'race.json');
     const { run } = await firstRun({
@@ -612,6 +683,38 @@ describe('suite gate BLOCK', { timeout: 60_000 }, () => {
     expect(store.read).not.toHaveBeenCalled();
   });
 
+  it('blocks an eval that would send a file from outside the checkout, even with a key', async () => {
+    const suite = await evaluateMainBranch();
+    // Say, the CLI's own environment, which holds AUTOEVAL_API_KEY.
+    const outside = join(await temporaryDirectory('autoeval-outside-'), 'environ');
+    await writeFile(outside, 'AUTOEVAL_API_KEY=placeholder-for-this-test\n', 'utf8');
+    const evalFile = JSON.parse(evalFileContent()) as {
+      configuration: { referenceDocumentFiles: string[] };
+    };
+    evalFile.configuration.referenceDocumentFiles = [outside];
+    await suite.repository.write(
+      'evals/support.autoeval.json',
+      `${JSON.stringify(evalFile, null, 2)}\n`,
+    );
+    suite.repository.commit('Reference a file outside the checkout');
+    const backend = createEvaluationBackend({ score: 4.5 });
+
+    // No prior evidence: without the block this run would evaluate and upload the file.
+    const run = await runSuiteGate({
+      repository: suite.repository,
+      command: { trustedManifestFile: suite.trustedManifestFile },
+      environment: CREDENTIAL_ENVIRONMENT,
+      fetchImplementation: backend.fetchImplementation,
+    });
+
+    expect(run.error).toMatchObject({ kind: 'gate_failed', code: 'PRE_EXECUTION_BLOCK' });
+    expect(run.result).toMatchObject({
+      preExecutionDecision: 'BLOCK',
+      preExecution: { reasonCode: 'INPUT_OUTSIDE_CHECKOUT' },
+    });
+    expect(backend.requests).toEqual([]);
+  });
+
   it('blocks removing a policy that the trusted baseline enables', async () => {
     const suite = await evaluateMainBranch();
     await suite.repository.write('autoeval.suite.yaml', UNGATED_SUITE);
@@ -686,6 +789,110 @@ describe('suite gate BLOCK', { timeout: 60_000 }, () => {
       preExecution: { reasonCode: 'CONFIGURATION_INVALID', reason: run.error?.message },
     });
     expect(fetchImplementation).not.toHaveBeenCalled();
+  });
+});
+
+describe('suite gate --decision-only', { timeout: 60_000 }, () => {
+  it('reports EVALUATE without the key, any request, or an evaluation', async () => {
+    const suite = await evaluateMainBranch();
+    await suite.repository.write('src/prompt.ts', "export const prompt = 'Be brief.';\n");
+    suite.repository.commit('Change the prompt');
+
+    const { run, fetchImplementation, store } = await gateWithoutCredentials(suite, {
+      command: { decisionOnly: true },
+    });
+
+    expect(run.error).toBeUndefined();
+    expect(run.result).toMatchObject({
+      preExecutionDecision: 'EVALUATE',
+      decisionSource: 'RULE_BASED',
+      preExecution: { reasonCode: 'CHANGE_NOT_ALLOWED' },
+    });
+    expect(run.result).not.toHaveProperty('suiteDecision');
+    expect(fetchImplementation).not.toHaveBeenCalled();
+    expect(store.read).not.toHaveBeenCalled();
+  });
+
+  it('says in human output that the suite still needs evaluations', async () => {
+    const suite = await evaluateMainBranch();
+    await suite.repository.write('src/prompt.ts', "export const prompt = 'Be brief.';\n");
+    suite.repository.commit('Change the prompt');
+
+    const { run } = await gateWithoutCredentials(suite, {
+      command: { decisionOnly: true },
+      json: false,
+    });
+
+    expect(run.error).toBeUndefined();
+    expect(run.stdout).toContain('Pre-execution decision: EVALUATE');
+    expect(run.stdout).toContain('run suite gate without --decision-only');
+  });
+
+  it('reports ALLOW exactly as the full gate does', async () => {
+    const suite = await evaluateMainBranch();
+    await suite.repository.write('docs/guide.md', '# Guide\n\nMore detail.\n');
+    suite.repository.commit('Extend the guide');
+
+    const full = await gateWithoutCredentials(suite);
+    const decisionOnly = await gateWithoutCredentials(suite, { command: { decisionOnly: true } });
+
+    expect(decisionOnly.run.error).toBeUndefined();
+    expect(decisionOnly.run.result).toEqual(full.run.result);
+    expect(decisionOnly.run.result).toMatchObject({ preExecutionDecision: 'ALLOW' });
+    expect(decisionOnly.fetchImplementation).not.toHaveBeenCalled();
+  });
+
+  it('keeps the gate failure for BLOCK', async () => {
+    const suite = await evaluateMainBranch();
+    await suite.repository.write(
+      'autoeval.suite.yaml',
+      GATED_SUITE.replace('factuality: 4', 'factuality: 1'),
+    );
+    suite.repository.commit('Lower the factuality threshold');
+
+    const { run, fetchImplementation, store } = await gateWithoutCredentials(suite, {
+      command: { decisionOnly: true },
+    });
+
+    expect(run.error).toMatchObject({ kind: 'gate_failed', code: 'PRE_EXECUTION_BLOCK' });
+    expect(run.result).toMatchObject({ preExecutionDecision: 'BLOCK' });
+    expect(fetchImplementation).not.toHaveBeenCalled();
+    expect(store.read).not.toHaveBeenCalled();
+  });
+
+  it('refuses --evidence-out, because nothing is evaluated', async () => {
+    const suite = await evaluateMainBranch();
+    const evidenceOutputFile = join(await temporaryDirectory('autoeval-evidence-'), 'new.json');
+
+    const { run, fetchImplementation, store } = await gateWithoutCredentials(suite, {
+      command: { decisionOnly: true, evidenceOutputFile },
+    });
+
+    expect(run.error).toMatchObject({ kind: 'usage', code: 'DECISION_ONLY_WITH_EVIDENCE_OUT' });
+    expect(run.stdout).toBe('');
+    expect(await fileExists(evidenceOutputFile)).toBe(false);
+    expect(fetchImplementation).not.toHaveBeenCalled();
+    expect(store.read).not.toHaveBeenCalled();
+  });
+
+  it('refuses a suite without a pre-execution policy instead of reading the key', async () => {
+    const repository = await createSuiteRepository();
+    await repository.write('autoeval.suite.yaml', UNGATED_SUITE);
+    repository.commit('Gate the suite without a pre-execution policy');
+    const fetchImplementation = createForbiddenNetwork();
+    const store = createForbiddenCredentialStore();
+
+    const run = await runSuiteGate({
+      repository,
+      command: { decisionOnly: true },
+      environment: { GITHUB_REPOSITORY_ID: REPOSITORY_ID },
+      fetchImplementation,
+      store,
+    });
+
+    expect(run.error).toMatchObject({ kind: 'usage', code: 'PRE_EXECUTION_NOT_CONFIGURED' });
+    expect(fetchImplementation).not.toHaveBeenCalled();
+    expect(store.read).not.toHaveBeenCalled();
   });
 });
 
