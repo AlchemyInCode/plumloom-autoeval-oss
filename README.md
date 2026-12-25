@@ -146,12 +146,16 @@ autoeval suite gate --manifest autoeval.suite.yaml   # apply thresholds
 | --------- | :----: | :---------------------: | :-----: |
 | Exit code |  `0`   |           `1`           |   `5`   |
 
+A suite can opt in to [change-aware gating](docs/public/release-gating.md#change-aware-gating-skip-evaluations-a-change-cannot-affect): a change that only touches paths you allow, such as documentation, reuses an earlier `PASS` and exits `0` without submitting evaluations.
+
 <details>
 <summary><b>CI setup details</b></summary>
 
 Commit the manifest, every referenced eval file, and any artifacts or reference documents those evals load. Start from [`examples/suite/autoeval.suite.yaml`](examples/suite/autoeval.suite.yaml) and its fixtures under [`examples/smoke/fixtures/`](examples/smoke/fixtures/), then use `autoeval workspace list` and `autoeval models` to replace the synthetic IDs.
 
-Copy [`.github/workflows/autoeval-suite-gate.yml.example`](.github/workflows/autoeval-suite-gate.yml.example) into your repository for a ready-to-use workflow. See [Gate a release in CI](docs/public/examples/gate-a-release-in-ci.md) and [Release gating for CI](docs/public/release-gating.md).
+Copy [`.github/workflows/autoeval-suite-gate.yml.example`](.github/workflows/autoeval-suite-gate.yml.example) into your repository for a ready-to-use workflow, or [`autoeval-change-aware-gate.yml.example`](.github/workflows/autoeval-change-aware-gate.yml.example) for a suite with a `preExecution` policy. See [Gate a release in CI](docs/public/examples/gate-a-release-in-ci.md) and [Release gating for CI](docs/public/release-gating.md).
+
+To require the change-aware workflow for merges, select it from a protected source branch in a [GitHub ruleset](docs/public/release-gating.md#4-trusted-baseline-and-evidence).
 
 For same-repository pull requests, the example workflow also updates one context-aware Autoeval Reliability Report comment per suite and matrix job, showing the gate verdict alongside available Standard, Judgment, and Repeatability evidence. Comment failures never replace the gate verdict or exit code. Fork pull requests are excluded because they do not receive repository secrets.
 </details>

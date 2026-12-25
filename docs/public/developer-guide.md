@@ -251,6 +251,8 @@ Implementation, all inside the public `packages/cli`:
 | `src/actions/suite.ts`                    | Wires the engine to real actions, produces `SuiteSummary`                                |
 | `src/gate/decision.ts`                    | Pure gate plane: run-mode detection, mean/CI checks, convergence, roll-up                |
 | `src/actions/suite-gate.ts`               | Applies policies to a `SuiteSummary`, produces report and CI exit error                  |
+| `src/pre-execution/`                      | Change-aware gating: policy, Git reading, evidence, ALLOW/EVALUATE/BLOCK decision        |
+| `src/actions/suite-pre-execution.ts`      | Runs that step before credentials are resolved, records evidence after a PASS            |
 | `src/output/human.ts`                     | `renderSuiteSummary`, `renderSuiteGateReport`                                            |
 | `src/commands/program.ts` / `executor.ts` | Command definitions, option parsing, concurrency/stagger defaults, JSON vs human         |
 | `tests/suite-two-plane.test.ts`           | Concurrency, stagger, off-plane fetching, failure isolation                              |

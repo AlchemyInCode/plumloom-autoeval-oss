@@ -30,8 +30,8 @@ fails its check instead of being inconclusive.
 
 | Command               | Code | Meaning                                                |
 | --------------------- | ---- | ------------------------------------------------------ |
-| `autoeval suite gate` | `0`  | `PASS`                                                 |
-|                       | `1`  | `FAIL` or `INCONCLUSIVE`                               |
+| `autoeval suite gate` | `0`  | `PASS`, or `ALLOW` from a pre-execution policy         |
+|                       | `1`  | `FAIL`, `INCONCLUSIVE`, or `BLOCK`                     |
 |                       | `5`  | `ERROR`                                                |
 | `autoeval gate`       | `0`  | Every threshold was met.                               |
 |                       | `1`  | A threshold was not met, or the gate was inconclusive. |
@@ -50,3 +50,19 @@ The payload has `workspaceId`, `suiteDecision`, `counts`, `perEvalDecisions` and
 Each entry in `perEvalDecisions` carries `checks`, `evidence` and `reason`. Each failure cluster has
 a category (`threshold`, `inconclusive` or `execution`), a count, the contributing evaluations and
 one verbatim example.
+
+A suite with a `preExecution` policy also carries `preExecutionDecision`:
+
+- `EVALUATE`: the suite ran. Report the suite verdict as usual. With `--decision-only` nothing ran
+  and there is no `suiteDecision`: say that the suite needs fresh evaluations, not a verdict.
+- `ALLOW`: nothing was evaluated, because only allowed paths changed and an earlier `PASS` still
+  applies. There is no `suiteDecision`. Say that the evaluations were skipped and quote
+  `preExecution.reason`; do not report `PASS`.
+- `BLOCK`: nothing was evaluated. Report `preExecution.reason`, and
+  `preExecution.changedProtectedFields` when it is there. With `TRUSTED_MANIFEST_MISSING`, the suite
+  needs the approved manifest, which CI passes with `--trusted-manifest`; ask the user where it comes
+  from. With `INPUT_OUTSIDE_CHECKOUT` or `INPUT_NOT_COMMITTED`, an eval names a file outside the
+  repository, one that is not committed, or one under `.git`; the gate stops before reading it. The
+  file has to be committed to the repository and named from there. A `BLOCK` with `GIT_UNAVAILABLE`
+  means Git could not verify the eval inputs in `HEAD`. Check that CI can read the checked-out commit.
+  Do not edit the manifest, the policy, or the evidence to get past a `BLOCK`.

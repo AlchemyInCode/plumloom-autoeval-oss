@@ -6,6 +6,7 @@ import { z } from 'zod';
 
 import { AutoevalError } from '../errors/autoeval-error.js';
 import { mergePolicies, suiteGatePolicySchema, type SuiteGatePolicy } from '../gate/policy.js';
+import { preExecutionPolicySchema, type PreExecutionPolicy } from '../pre-execution/policy.js';
 
 /**
  * A suite manifest is the CI unit of work: one file listing the eval files a
@@ -25,7 +26,9 @@ import { mergePolicies, suiteGatePolicySchema, type SuiteGatePolicy } from '../g
  *
  * YAML and JSON are both accepted; paths resolve relative to the manifest.
  * The optional `gate` blocks configure the release gate only; they are never
- * sent to the backend.
+ * sent to the backend. The optional suite-level `preExecution` block lets
+ * `suite gate` skip fresh evaluations for explicitly allowed changes; see
+ * `pre-execution/policy.ts`.
  */
 
 const evalEntrySchema = z.union([
@@ -43,12 +46,15 @@ const manifestSchema = z
     workspace: z.string().trim().min(1),
     gate: suiteGatePolicySchema.optional(),
     evals: z.array(evalEntrySchema).min(1),
+    preExecution: preExecutionPolicySchema.optional(),
   })
   .strict();
 
 export type SuiteManifestEntry = {
   /** Eval file path, resolved against the manifest's directory. */
   file: string;
+  /** Eval file path exactly as the manifest declares it, before resolution. */
+  declaredFile?: string;
   /** Suite default merged with the per-eval override. */
   gate: SuiteGatePolicy;
 };
@@ -58,6 +64,8 @@ export type SuiteManifest = {
   entries: readonly SuiteManifestEntry[];
   /** Eval file paths in manifest order. */
   evalFiles: readonly string[];
+  /** Optional change-aware gating policy. Absent means `suite gate` always evaluates. */
+  preExecution?: PreExecutionPolicy;
 };
 
 export function parseSuiteManifest(source: string, manifestPath: string): SuiteManifest {
@@ -91,21 +99,47 @@ export function parseSuiteManifest(source: string, manifestPath: string): SuiteM
 
   const entries = parsed.data.evals.map<SuiteManifestEntry>((entry) =>
     typeof entry === 'string'
-      ? { file: toPath(entry), gate: mergePolicies(parsed.data.gate, undefined) }
-      : { file: toPath(entry.file), gate: mergePolicies(parsed.data.gate, entry.gate) },
+      ? {
+          file: toPath(entry),
+          declaredFile: entry,
+          gate: mergePolicies(parsed.data.gate, undefined),
+        }
+      : {
+          file: toPath(entry.file),
+          declaredFile: entry.file,
+          gate: mergePolicies(parsed.data.gate, entry.gate),
+        },
   );
 
   return {
     workspaceId: parsed.data.workspace,
     entries,
     evalFiles: entries.map((entry) => entry.file),
+    ...(parsed.data.preExecution === undefined ? {} : { preExecution: parsed.data.preExecution }),
   };
 }
 
-export async function readSuiteManifest(manifestPath: string): Promise<SuiteManifest> {
-  let source: string;
+/**
+ * Whether manifest text has a `preExecution` key, even if the manifest is
+ * invalid otherwise. Text that is not YAML or JSON at all answers `false`.
+ */
+export function declaresPreExecution(source: string): boolean {
   try {
-    source = await readFile(manifestPath, 'utf8');
+    const document = parseYaml(source) as unknown;
+    return typeof document === 'object' && document !== null && 'preExecution' in document;
+  } catch {
+    return false;
+  }
+}
+
+export async function readSuiteManifest(manifestPath: string): Promise<SuiteManifest> {
+  return parseSuiteManifest(await readSuiteManifestSource(manifestPath), manifestPath);
+}
+
+/** Reads manifest text without parsing it. */
+export async function readSuiteManifestSource(manifestPath: string): Promise<string> {
+  try {
+    return await readFile(manifestPath, 'utf8');
   } catch (error) {
     throw new AutoevalError(`Suite manifest was not found or could not be read: ${manifestPath}`, {
       kind: 'usage',
@@ -113,5 +147,4 @@ export async function readSuiteManifest(manifestPath: string): Promise<SuiteMani
       cause: error,
     });
   }
-  return parseSuiteManifest(source, manifestPath);
 }

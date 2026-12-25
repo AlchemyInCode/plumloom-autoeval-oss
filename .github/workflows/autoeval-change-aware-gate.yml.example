@@ -1,0 +1,375 @@
+# Copy to .github/workflows/autoeval-change-aware-gate.yml in your own repo and
+# remove the .example extension. Use it instead of autoeval-suite-gate.yml when
+# evals/autoeval.suite.yaml has a `preExecution` block: a change that only
+# touches the paths you allow then reuses the PASS already recorded on main
+# instead of submitting evaluations again.
+#
+# Three jobs, so that only an evaluation ever holds the API key:
+#   decide        reads the approved manifest from main and the evidence of an
+#                 earlier PASS, then decides ALLOW, EVALUATE, or BLOCK with
+#                 `autoeval suite gate --decision-only`. It gets no API key and
+#                 a read-only token.
+#   evaluate      runs only for EVALUATE, and only here is AUTOEVAL_API_KEY
+#                 available, from a GitHub environment.
+#   release-gate  reports the result of the decision and any evaluation.
+#
+# To require this gate for merges, use an active organization or enterprise
+# ruleset with "Require workflows to pass before merging". Select this workflow
+# from a protected source branch and target the branch being gated. A required
+# status check named release-gate can be reported by a pull request's workflow.
+# See "Trusted baseline and evidence" in docs/public/release-gating.md for setup.
+#
+# Repository values:
+#   - secret    AUTOEVAL_WORKSPACE_ID (a secret so that logs mask it; it is not
+#               a credential, and the decide job uses it)
+#   - variable  AUTOEVAL_JUDGE_MODEL_ID, and optionally AUTOEVAL_PRIMARY_MODEL_ID
+# Two environments (Settings > Environments), each with its own API key as the
+# secret AUTOEVAL_API_KEY. Use two different keys: a key that is also stored in
+# the second environment is not kept from pull requests by the first.
+#   - autoeval-main          for pushes to main. Under deployment branches and
+#                            tags, add a branch rule for main only, so that no
+#                            pull request run can use this key, whatever it
+#                            changes in this file.
+#   - autoeval-pull-request  for pull requests. Add required reviewers and turn
+#                            on "Prevent self-review": a reviewer other than
+#                            the author then reads the pull request, .github/
+#                            included, before its evaluation gets the key.
+#                            Without reviewers, anyone who can push a branch
+#                            here can use this key, as with a repository
+#                            secret, so keep it to a key you can revoke.
+# Delete any repository or organization secret named AUTOEVAL_API_KEY, so that
+# no other workflow can read a key. Environment secrets and branch rules need a
+# plan that offers them for this repository (GitHub Free does on public
+# repositories only), and so do required reviewers (GitHub Free, Pro, and Team
+# offer them on public repositories only).
+#
+# Pull requests from forks never receive secrets, AUTOEVAL_WORKSPACE_ID
+# included, so the decision for one differs from main's and is EVALUATE unless
+# the workspace comes only from the manifest. release-gate then fails and says
+# so: review the pull request and push it to a branch of this repository to
+# gate it.
+#
+# The decision is only as trustworthy as this file, the manifest, and the way
+# they reach main. Add .github/ and evals/autoeval.suite.yaml to CODEOWNERS and
+# require code owner review on main. Never add .github/ to allowPaths.
+#
+# The evidence artifact contains the workspace, evaluation, and run IDs. On a
+# public repository, anyone signed in to GitHub can download it.
+#
+# If your default branch is not main, change the branch under `on`,
+# APPROVED_BRANCH, and the branch rule of autoeval-main to the same name.
+name: Autoeval change-aware gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# Each job asks for what it needs.
+permissions: {}
+
+env:
+  APPROVED_BRANCH: main
+  MANIFEST: evals/autoeval.suite.yaml
+  EVIDENCE_ARTIFACT: autoeval-suite-evidence
+
+jobs:
+  decide:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Find and download the evidence recorded by runs on main.
+      actions: read
+    outputs:
+      decision: ${{ steps.decide.outputs.decision }}
+      reason-code: ${{ steps.decide.outputs.reason-code }}
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      # Pin a version that supports --decision-only. The version is part of the
+      # evidence, so updating it triggers one fresh evaluation. It is installed
+      # from outside the checkout, so nothing in a pull request can change how,
+      # and no install script of a dependency runs.
+      - name: Install the CLI
+        working-directory: ${{ runner.temp }}
+        run: npm install --global --ignore-scripts @plumloom/cli@0.1.8
+      - uses: actions/checkout@v7
+        with:
+          # The decision compares commits, so it needs the full history.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # `autoeval doctor` is left out on purpose: it needs the key and the
+      # network, and a change that is allowed must not depend on either. Run it
+      # locally when you change the suite.
+
+      - name: Read the approved manifest
+        id: approved
+        shell: bash
+        run: |
+          set -euo pipefail
+          # For a pull request, HEAD is GitHub's merge commit and its first
+          # parent is the commit of main it was merged into. On main, HEAD
+          # itself has been approved.
+          approved=HEAD
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then approved=HEAD^1; fi
+          # Checking out the pull request's own commit instead would let the
+          # pull request approve itself, so the commit must be part of main.
+          if ! git merge-base --is-ancestor "$approved" "refs/remotes/origin/$APPROVED_BRANCH"; then
+            echo "::error::The approved manifest must come from $APPROVED_BRANCH. Check out the default ref for this event."
+            exit 1
+          fi
+          echo "commit=$(git rev-parse "$approved")" >> "$GITHUB_OUTPUT"
+          # An empty listing means main has no manifest yet. The assignment stops
+          # the job on any other problem, so it cannot be mistaken for that.
+          listing=$(git ls-tree "$approved" -- "$MANIFEST")
+          if [[ -n "$listing" ]]; then
+            git show "$approved:$MANIFEST" > "$RUNNER_TEMP/trusted.suite.yaml"
+            echo "manifest=$RUNNER_TEMP/trusted.suite.yaml" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Find evidence from a run on main
+        id: evidence
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED_COMMIT: ${{ steps.approved.outputs.commit }}
+        run: |
+          set -euo pipefail
+          workflow_file=$(basename "${GITHUB_WORKFLOW_REF%@*}")
+          if ! gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow_file" \
+            --branch "$APPROVED_BRANCH" --event push --status success --limit 50 \
+            --json databaseId,headSha --jq '.[] | "\(.databaseId) \(.headSha)"' > "$RUNNER_TEMP/runs.txt"; then
+            echo '::warning::Could not list earlier runs, so the suite will be evaluated.'
+            exit 0
+          fi
+          while read -r run_id head_sha; do
+            # GitHub runs the workflow of the pushed commit, and a tag can also be
+            # named main. So a run counts only if its commit is part of main and
+            # had the same .github/ as is approved now: a merged pull request can
+            # carry commits whose workflow or local actions nobody reviewed.
+            git merge-base --is-ancestor "$head_sha" "$APPROVED_COMMIT" 2>/dev/null || continue
+            git diff --quiet "$head_sha" "$APPROVED_COMMIT" -- .github 2>/dev/null || continue
+            artifact=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts" \
+              --jq ".artifacts[] | select(.name == \"$EVIDENCE_ARTIFACT\" and (.expired | not)) | .id" </dev/null) || continue
+            if [[ -n "$artifact" ]]; then
+              echo "run-id=$run_id" >> "$GITHUB_OUTPUT"
+              echo "commit=$head_sha" >> "$GITHUB_OUTPUT"
+              break
+            fi
+          done < "$RUNNER_TEMP/runs.txt"
+
+      - name: Download the evidence
+        if: steps.evidence.outputs.run-id != ''
+        # Without the evidence the gate evaluates, so a failed download is not fatal.
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ env.EVIDENCE_ARTIFACT }}
+          path: ${{ runner.temp }}/prior-evidence
+          run-id: ${{ steps.evidence.outputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Decide
+        id: decide
+        shell: bash
+        env:
+          AUTOEVAL_WORKSPACE_ID: ${{ secrets.AUTOEVAL_WORKSPACE_ID }}
+          AUTOEVAL_JUDGE_MODEL_ID: ${{ vars.AUTOEVAL_JUDGE_MODEL_ID }}
+          AUTOEVAL_PRIMARY_MODEL_ID: ${{ vars.AUTOEVAL_PRIMARY_MODEL_ID }}
+          TRUSTED_MANIFEST: ${{ steps.approved.outputs.manifest }}
+          EVIDENCE_COMMIT: ${{ steps.evidence.outputs.commit }}
+        run: |
+          set -euo pipefail
+          arguments=(--json suite gate --decision-only --manifest "$MANIFEST")
+          # Main, pull requests, and the evaluate job must pass the same
+          # overrides: they are part of the evidence.
+          if [[ -n "$AUTOEVAL_WORKSPACE_ID" ]]; then
+            arguments+=(--workspace "$AUTOEVAL_WORKSPACE_ID")
+          fi
+          if [[ -n "$AUTOEVAL_JUDGE_MODEL_ID" ]]; then
+            arguments+=(--judge-model-id "$AUTOEVAL_JUDGE_MODEL_ID")
+          fi
+          if [[ -n "$AUTOEVAL_PRIMARY_MODEL_ID" ]]; then
+            arguments+=(--primary-model-id "$AUTOEVAL_PRIMARY_MODEL_ID")
+          fi
+          if [[ -n "$TRUSTED_MANIFEST" ]]; then
+            arguments+=(--trusted-manifest "$TRUSTED_MANIFEST")
+          fi
+          # The record must describe the commit its run was for. Otherwise it could
+          # name a commit of this pull request and hide the pull request's changes.
+          prior_evidence="$RUNNER_TEMP/prior-evidence/evidence.json"
+          if [[ -f "$prior_evidence" ]]; then
+            if [[ "$(jq -r .commit "$prior_evidence")" == "$EVIDENCE_COMMIT" ]]; then
+              arguments+=(--prior-evidence "$prior_evidence")
+            else
+              echo '::warning::The evidence does not match its run, so the suite will be evaluated.'
+            fi
+          fi
+          status=0
+          autoeval "${arguments[@]}" > "$RUNNER_TEMP/decision.json" || status=$?
+          decision=$(jq -r '.preExecutionDecision // ""' "$RUNNER_TEMP/decision.json" 2>/dev/null || true)
+          reason_code=$(jq -r '.preExecution.reasonCode // ""' "$RUNNER_TEMP/decision.json" 2>/dev/null || true)
+          if [[ -n "$decision" ]]; then
+            # The reason stays JSON-quoted, so a path from the checkout cannot
+            # start a line of its own in this log.
+            jq -r '"Pre-execution decision: \(.preExecutionDecision) (\(.preExecution.reasonCode)) \(.preExecution.reason | @json)"' \
+              "$RUNNER_TEMP/decision.json"
+          fi
+          if [[ "$decision" == BLOCK ]]; then
+            echo "::error::Pre-execution decision: BLOCK ($reason_code). The log of this step says why."
+          fi
+          echo "decision=$decision" >> "$GITHUB_OUTPUT"
+          echo "reason-code=$reason_code" >> "$GITHUB_OUTPUT"
+          # BLOCK and invalid configuration fail here; ALLOW and EVALUATE do not.
+          exit "$status"
+
+  evaluate:
+    needs: decide
+    # Forks never receive the key; release-gate reports them instead.
+    if: >-
+      needs.decide.outputs.decision == 'EVALUATE' &&
+      (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    environment: ${{ github.event_name == 'push' && 'autoeval-main' || 'autoeval-pull-request' }}
+    permissions:
+      contents: read
+      # Required only for the same-repository reliability report comment.
+      pull-requests: write
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      # The same version as in the decide job, installed from outside the checkout.
+      - name: Install the CLI
+        working-directory: ${{ runner.temp }}
+        run: npm install --global --ignore-scripts @plumloom/cli@0.1.8
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          # An eval file is refused if it reads a file outside the checkout, and
+          # the token is not left in .git/config either.
+          persist-credentials: false
+
+      # Same as in the decide job, so this job verifies the policy on its own.
+      - name: Read the approved manifest
+        id: approved
+        shell: bash
+        run: |
+          set -euo pipefail
+          approved=HEAD
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then approved=HEAD^1; fi
+          if ! git merge-base --is-ancestor "$approved" "refs/remotes/origin/$APPROVED_BRANCH"; then
+            echo "::error::The approved manifest must come from $APPROVED_BRANCH. Check out the default ref for this event."
+            exit 1
+          fi
+          listing=$(git ls-tree "$approved" -- "$MANIFEST")
+          if [[ -n "$listing" ]]; then
+            git show "$approved:$MANIFEST" > "$RUNNER_TEMP/trusted.suite.yaml"
+            echo "manifest=$RUNNER_TEMP/trusted.suite.yaml" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Release gate
+        id: gate
+        shell: bash
+        env:
+          AUTOEVAL_API_KEY: ${{ secrets.AUTOEVAL_API_KEY }}
+          AUTOEVAL_WORKSPACE_ID: ${{ secrets.AUTOEVAL_WORKSPACE_ID }}
+          AUTOEVAL_JUDGE_MODEL_ID: ${{ vars.AUTOEVAL_JUDGE_MODEL_ID }}
+          AUTOEVAL_PRIMARY_MODEL_ID: ${{ vars.AUTOEVAL_PRIMARY_MODEL_ID }}
+          AUTOEVAL_PR_RELIABILITY_COMMENT: 'true'
+          # Use a stable, unique value per matrix cell when adding a matrix strategy.
+          AUTOEVAL_REPORT_MATRIX_ID: default
+          GITHUB_TOKEN: ${{ github.token }}
+          TRUSTED_MANIFEST: ${{ steps.approved.outputs.manifest }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$AUTOEVAL_API_KEY" ]]; then
+            echo '::error::AUTOEVAL_API_KEY is not available. Add it as a secret of the autoeval-main and autoeval-pull-request environments.'
+            exit 1
+          fi
+          arguments=(suite gate --manifest "$MANIFEST")
+          if [[ -n "$AUTOEVAL_WORKSPACE_ID" ]]; then
+            arguments+=(--workspace "$AUTOEVAL_WORKSPACE_ID")
+          fi
+          if [[ -n "$AUTOEVAL_JUDGE_MODEL_ID" ]]; then
+            arguments+=(--judge-model-id "$AUTOEVAL_JUDGE_MODEL_ID")
+          fi
+          if [[ -n "$AUTOEVAL_PRIMARY_MODEL_ID" ]]; then
+            arguments+=(--primary-model-id "$AUTOEVAL_PRIMARY_MODEL_ID")
+          fi
+          if [[ -n "$TRUSTED_MANIFEST" ]]; then
+            arguments+=(--trusted-manifest "$TRUSTED_MANIFEST")
+          fi
+          # No --prior-evidence: the decide job already found that the suite
+          # needs evaluations.
+          # Only a push to main records evidence: a pull request can change this
+          # workflow, so its own runs are never a trusted source.
+          new_evidence=''
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            mkdir -p "$RUNNER_TEMP/new-evidence"
+            new_evidence="$RUNNER_TEMP/new-evidence/evidence.json"
+            arguments+=(--evidence-out "$new_evidence")
+          fi
+          autoeval "${arguments[@]}"
+          if [[ -n "$new_evidence" && -f "$new_evidence" ]]; then
+            echo "evidence=$new_evidence" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save the evidence for later runs
+        if: steps.gate.outputs.evidence != ''
+        # The gate has passed. Without the evidence, later runs just evaluate again.
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.EVIDENCE_ARTIFACT }}
+          path: ${{ steps.gate.outputs.evidence }}
+          if-no-files-found: error
+          overwrite: true
+          # Keep it at least as long as preExecution.evidenceMaxAgeHours.
+          retention-days: 7
+
+  release-gate:
+    needs: [decide, evaluate]
+    # The ruleset requires the approved workflow. This job checks that its
+    # decision succeeded and that any required evaluation passed.
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Check the gate
+        shell: bash
+        env:
+          DECIDE_RESULT: ${{ needs.decide.result }}
+          DECISION: ${{ needs.decide.outputs.decision }}
+          REASON_CODE: ${{ needs.decide.outputs.reason-code }}
+          EVALUATE_RESULT: ${{ needs.evaluate.result }}
+          FROM_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          set -euo pipefail
+          if [[ "$DECIDE_RESULT" != success ]]; then
+            echo "::error::The pre-execution decision did not succeed ($DECIDE_RESULT). A BLOCK or an invalid configuration fails it; its log says why."
+            exit 1
+          fi
+          case "$DECISION" in
+            ALLOW)
+              echo 'Allowed by the pre-execution rules: the recorded PASS still applies.'
+              ;;
+            EVALUATE)
+              if [[ "$EVALUATE_RESULT" == success ]]; then
+                echo 'Evaluated, and the statistical gate passed.'
+              elif [[ "$FROM_FORK" == true ]]; then
+                echo "::error::This pull request comes from a fork, which never receives secrets, and the decision was EVALUATE ($REASON_CODE). Review it, then push it to a branch of this repository to gate it."
+                exit 1
+              else
+                echo "::error::The evaluate job did not pass ($EVALUATE_RESULT)."
+                exit 1
+              fi
+              ;;
+            *)
+              echo '::error::The decide job reported no decision.'
+              exit 1
+              ;;
+          esac

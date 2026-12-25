@@ -25,6 +25,12 @@ const MAX_REFERENCE_DOCUMENT_CHARS = 200_000;
 
 type ConfigurationRecord = Record<string, unknown>;
 
+/**
+ * Receives the exact bytes of every file read while loading an eval file, so
+ * a caller can prove later what was evaluated.
+ */
+export type InputReadObserver = (path: string, content: Uint8Array) => void;
+
 function readFailure(path: string, error: unknown): AutoevalError {
   return new AutoevalError(`File was not found or could not be read: ${path}`, {
     kind: 'usage',
@@ -33,13 +39,19 @@ function readFailure(path: string, error: unknown): AutoevalError {
   });
 }
 
-async function readBounded(path: string, limit: number): Promise<string> {
-  let content: string;
+async function readBounded(
+  path: string,
+  limit: number,
+  onRead: InputReadObserver | undefined,
+): Promise<string> {
+  let bytes: Buffer;
   try {
-    content = await readFile(path, 'utf8');
+    bytes = await readFile(path);
   } catch (error) {
     throw readFailure(path, error);
   }
+  onRead?.(path, bytes);
+  const content = bytes.toString('utf8');
   if (content.length > limit) {
     throw new AutoevalError(`${path} is larger than ${limit} characters.`, {
       kind: 'validation',
@@ -76,8 +88,11 @@ function normalizeArtifact(contextType: unknown, artifact: unknown, path: string
   return 'trace' in record ? record : { trace: record };
 }
 
-async function readArtifactFile(path: string): Promise<unknown> {
-  const content = await readBounded(path, MAX_ARTIFACT_CHARS);
+async function readArtifactFile(
+  path: string,
+  onRead: InputReadObserver | undefined,
+): Promise<unknown> {
+  const content = await readBounded(path, MAX_ARTIFACT_CHARS, onRead);
   try {
     return JSON.parse(content) as unknown;
   } catch (error) {
@@ -89,8 +104,11 @@ async function readArtifactFile(path: string): Promise<unknown> {
   }
 }
 
-async function readReferenceDocument(path: string): Promise<{ filename: string; content: string }> {
-  const content = await readBounded(path, MAX_REFERENCE_DOCUMENT_CHARS);
+async function readReferenceDocument(
+  path: string,
+  onRead: InputReadObserver | undefined,
+): Promise<{ filename: string; content: string }> {
+  const content = await readBounded(path, MAX_REFERENCE_DOCUMENT_CHARS, onRead);
   if (content.trim() === '') {
     throw new AutoevalError(`${path} is empty.`, {
       kind: 'validation',
@@ -107,6 +125,7 @@ async function readReferenceDocument(path: string): Promise<{ filename: string; 
 export async function resolveEvalFileInputs(
   parsedJson: unknown,
   baseDirectory: string,
+  onRead?: InputReadObserver,
 ): Promise<unknown> {
   const root = asRecord(parsedJson);
   const configuration = root === undefined ? undefined : asRecord(root.configuration);
@@ -136,7 +155,7 @@ export async function resolveEvalFileInputs(
     const path = resolveAgainst(baseDirectory, artifactFile);
     resolved.artifact = normalizeArtifact(
       configuration.contextType,
-      await readArtifactFile(path),
+      await readArtifactFile(path, onRead),
       path,
     );
   }
@@ -156,7 +175,7 @@ export async function resolveEvalFileInputs(
       : [];
     const documents: unknown[] = [...existing];
     for (const entry of referenceDocumentFiles as readonly string[]) {
-      documents.push(await readReferenceDocument(resolveAgainst(baseDirectory, entry)));
+      documents.push(await readReferenceDocument(resolveAgainst(baseDirectory, entry), onRead));
     }
     resolved.referenceDocuments = documents;
   }
@@ -164,17 +183,52 @@ export async function resolveEvalFileInputs(
   return { ...root, configuration: resolved };
 }
 
+export type EvalFileInputPaths = {
+  artifactFile?: string;
+  referenceDocumentFiles: readonly string[];
+};
+
+/**
+ * Lists the files an eval file references, resolved exactly as
+ * `resolveEvalFileInputs` resolves them. Change-aware gating uses this to
+ * fingerprint the inputs and to treat a change to any of them as
+ * behavior-changing. Call it only on an eval file that already passed
+ * validation; malformed references are skipped here, not reported.
+ */
+export function listEvalFileInputPaths(
+  parsedJson: unknown,
+  baseDirectory: string,
+): EvalFileInputPaths {
+  const root = asRecord(parsedJson);
+  const configuration = root === undefined ? undefined : asRecord(root.configuration);
+  if (configuration === undefined) return { referenceDocumentFiles: [] };
+
+  const artifactFile = configuration.artifactFile;
+  const referenceDocumentFiles = Array.isArray(configuration.referenceDocumentFiles)
+    ? (configuration.referenceDocumentFiles as unknown[])
+    : [];
+  return {
+    ...(typeof artifactFile === 'string' && artifactFile.trim() !== ''
+      ? { artifactFile: resolveAgainst(baseDirectory, artifactFile) }
+      : {}),
+    referenceDocumentFiles: referenceDocumentFiles
+      .filter((entry): entry is string => typeof entry === 'string' && entry.trim() !== '')
+      .map((entry) => resolveAgainst(baseDirectory, entry)),
+  };
+}
+
 /** Reads an eval file from disk and expands any file references it declares. */
-export async function readEvalFile(path: string): Promise<unknown> {
-  let content: string;
+export async function readEvalFile(path: string, onRead?: InputReadObserver): Promise<unknown> {
+  let bytes: Buffer;
   try {
-    content = await readFile(path, 'utf8');
+    bytes = await readFile(path);
   } catch (error) {
     throw readFailure(path, error);
   }
+  onRead?.(path, bytes);
   let parsed: unknown;
   try {
-    parsed = JSON.parse(content) as unknown;
+    parsed = JSON.parse(bytes.toString('utf8')) as unknown;
   } catch (error) {
     throw new AutoevalError(`${path} must contain valid JSON.`, {
       kind: 'usage',
@@ -182,5 +236,5 @@ export async function readEvalFile(path: string): Promise<unknown> {
       cause: error,
     });
   }
-  return resolveEvalFileInputs(parsed, dirname(resolve(path)));
+  return resolveEvalFileInputs(parsed, dirname(resolve(path)), onRead);
 }

@@ -5,6 +5,7 @@ import { safeMultilineTerminalText } from '../output/safe-text.js';
 import type { OutputStream } from '../output/writer.js';
 import type { GateThresholds } from '../actions/gate.js';
 import { AutoevalError } from '../errors/autoeval-error.js';
+import { normalizeRepositoryId } from '../pre-execution/decision.js';
 import { CLI_VERSION } from '../version.js';
 import { registerImportCommands } from './imports.js';
 import type { CommandExecutor, ExecutionOptions } from './types.js';
@@ -63,6 +64,17 @@ function parseNonNegativeInteger(flag: string, value: string): number {
     });
   }
   return parsed;
+}
+
+function parseRepositoryId(value: string): string {
+  const repositoryId = normalizeRepositoryId(value);
+  if (repositoryId === undefined) {
+    throw new AutoevalError(
+      '--repository-id must be 1 to 256 characters without control characters.',
+      { kind: 'usage', code: 'INVALID_REPOSITORY_ID' },
+    );
+  }
+  return repositoryId;
 }
 
 function parseEvaluationVersion(value: string): number {
@@ -488,6 +500,26 @@ export function createProgram(
     )
     .option('--concurrency <count>', 'maximum number of evals to run at once')
     .option('--stagger-ms <milliseconds>', 'delay between scheduling eval starts')
+    .option(
+      '--trusted-manifest <manifest-file>',
+      'approved baseline manifest, stored outside the checkout; required once preExecution is set',
+    )
+    .option(
+      '--prior-evidence <evidence-file>',
+      'evidence of an earlier PASS from a trusted CI run, used to skip fresh evaluations',
+    )
+    .option(
+      '--evidence-out <evidence-file>',
+      'write evidence for later runs after a fresh PASS; the file must not exist yet',
+    )
+    .option(
+      '--repository-id <repository-id>',
+      'stable repository identity for evidence; defaults to GITHUB_REPOSITORY_ID',
+    )
+    .option(
+      '--decision-only',
+      'print the pre-execution decision and stop, without the key, the network, or evaluations',
+    )
     .action(
       async (
         options: {
@@ -497,6 +529,11 @@ export function createProgram(
           primaryModelId?: string;
           concurrency?: string;
           staggerMs?: string;
+          trustedManifest?: string;
+          priorEvidence?: string;
+          evidenceOut?: string;
+          repositoryId?: string;
+          decisionOnly?: boolean;
         },
         command: Command,
       ) => {
@@ -508,6 +545,8 @@ export function createProgram(
           options.staggerMs === undefined
             ? undefined
             : parseNonNegativeInteger('--stagger-ms', options.staggerMs);
+        const repositoryId =
+          options.repositoryId === undefined ? undefined : parseRepositoryId(options.repositoryId);
         await executor.execute(
           {
             kind: 'suite-gate',
@@ -519,6 +558,17 @@ export function createProgram(
               : { primaryModelId: options.primaryModelId }),
             ...(concurrency === undefined ? {} : { concurrency }),
             ...(staggerMs === undefined ? {} : { staggerMs }),
+            ...(options.trustedManifest === undefined
+              ? {}
+              : { trustedManifestFile: options.trustedManifest }),
+            ...(options.priorEvidence === undefined
+              ? {}
+              : { priorEvidenceFile: options.priorEvidence }),
+            ...(options.evidenceOut === undefined
+              ? {}
+              : { evidenceOutputFile: options.evidenceOut }),
+            ...(repositoryId === undefined ? {} : { repositoryId }),
+            ...(options.decisionOnly === true ? { decisionOnly: true } : {}),
           },
           executionOptions(command),
         );
@@ -842,6 +892,10 @@ const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
     'autoeval eval create-from --workspace <workspace-id> --input refunds.autoeval.json --run',
   ],
   'suite run': ['autoeval suite run --manifest autoeval.suite.yaml'],
+  'suite gate': [
+    'autoeval suite gate --manifest autoeval.suite.yaml',
+    'autoeval suite gate --manifest autoeval.suite.yaml --trusted-manifest <baseline-manifest> --prior-evidence <evidence-file>',
+  ],
   'eval show': ['autoeval eval show <evaluation-id>'],
   'eval validate': ['autoeval eval validate --input examples/evals/scenario-basic.json'],
   'eval run-configured': [

@@ -40,6 +40,11 @@ const HINTS_BY_CODE: Readonly<Record<string, string>> = {
     'Set at least one threshold, for example --min-overall 4.0, or pass --thresholds <file>',
   GATE_THRESHOLDS_READ_FAILED: 'Check the --thresholds path relative to your current directory',
   INVALID_GATE_THRESHOLDS_JSON: 'Validate the thresholds file with a JSON linter, then retry',
+  PRE_EXECUTION_BLOCK:
+    'Pass the approved manifest with --trusted-manifest, and have any change to its protected fields reviewed; see "Change-aware gating" in docs/public/release-gating.md',
+  EVIDENCE_OUTPUT_EXISTS: 'Write evidence to a fresh path, such as a new file under $RUNNER_TEMP',
+  INVALID_REPOSITORY_ID:
+    'Use a stable identifier such as the numeric repository or project ID from your CI system',
 };
 
 const HINTS_BY_KIND: Readonly<Partial<Record<AutoevalErrorKind, string>>> = {
