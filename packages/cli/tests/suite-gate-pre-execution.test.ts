@@ -1,7 +1,7 @@
 import { access, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { CredentialStore } from '../src/auth/credential-store.js';
 import { RuntimeCommandExecutor } from '../src/commands/executor.js';
@@ -713,6 +713,31 @@ describe('suite gate BLOCK', { timeout: 60_000 }, () => {
       preExecution: { reasonCode: 'INPUT_OUTSIDE_CHECKOUT' },
     });
     expect(backend.requests).toEqual([]);
+  });
+
+  it('blocks without contacting the API when Git cannot verify inputs and no evidence is supplied', async () => {
+    const repository = await createSuiteRepository();
+    const trustedManifestFile = await writeTrustedManifest(GATED_SUITE);
+    const network = createForbiddenNetwork();
+    vi.stubEnv('PATH', '');
+
+    try {
+      const run = await runSuiteGate({
+        repository,
+        command: { trustedManifestFile },
+        environment: CREDENTIAL_ENVIRONMENT,
+        fetchImplementation: network,
+      });
+
+      expect(run.error).toMatchObject({ code: 'PRE_EXECUTION_BLOCK', exitCode: 1 });
+      expect(run.result).toMatchObject({
+        preExecutionDecision: 'BLOCK',
+        preExecution: { reasonCode: 'GIT_UNAVAILABLE' },
+      });
+      expect(network).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('blocks removing a policy that the trusted baseline enables', async () => {

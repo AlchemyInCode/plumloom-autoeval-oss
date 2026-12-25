@@ -155,6 +155,8 @@ Commit the manifest, every referenced eval file, and any artifacts or reference 
 
 Copy [`.github/workflows/autoeval-suite-gate.yml.example`](.github/workflows/autoeval-suite-gate.yml.example) into your repository for a ready-to-use workflow, or [`autoeval-change-aware-gate.yml.example`](.github/workflows/autoeval-change-aware-gate.yml.example) for a suite with a `preExecution` policy. See [Gate a release in CI](docs/public/examples/gate-a-release-in-ci.md) and [Release gating for CI](docs/public/release-gating.md).
 
+To require the change-aware workflow for merges, select it from a protected source branch in a [GitHub ruleset](docs/public/release-gating.md#4-trusted-baseline-and-evidence).
+
 For same-repository pull requests, the example workflow also updates one context-aware Autoeval Reliability Report comment per suite and matrix job, showing the gate verdict alongside available Standard, Judgment, and Repeatability evidence. Comment failures never replace the gate verdict or exit code. Fork pull requests are excluded because they do not receive repository secrets.
 </details>
 

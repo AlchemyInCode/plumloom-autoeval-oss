@@ -31,15 +31,13 @@ import {
  *
  * Runs locally, before any credential is resolved. ALLOW requires both an
  * explicitly allowed change set and a still-valid statistical PASS for the same
- * configuration; anything uncertain falls back to EVALUATE, which runs the
- * existing statistical gate unchanged. BLOCK is reserved for a pre-execution
- * policy that cannot be trusted.
+ * configuration. Uncertainty about evidence or changes falls back to EVALUATE.
+ * BLOCK stops a suite whose policy or inputs cannot be trusted.
  *
  * Checks run in this order and stop at the first conclusive one:
  *   1. No policy in the candidate or trusted manifest: not configured.
- *   2. No way to tell where the checkout starts, or an eval file or a file it
- *      names that is outside the checkout or not committed: BLOCK, before
- *      anything reads those files.
+ *   2. Checkout root or committed input files cannot be verified: BLOCK,
+ *      before reading the unverified files.
  *   3. Invalid eval configuration: the existing validation error (exit 2).
  *   4. Trusted manifest missing, unusable, inside the checkout, or different
  *      on a protected field: BLOCK.
@@ -47,9 +45,9 @@ import {
  *      another version, without a repository identity to match, for another
  *      repository, workspace or suite, not covering every eval, from the
  *      future, or expired: EVALUATE.
- *   6. Git or an eval input unavailable, checkout not clean, evidence commit
- *      missing or not an ancestor, or a change that is not a plain file
- *      change: EVALUATE.
+ *   6. Evidence fingerprint or change detection unavailable, checkout not
+ *      clean, evidence commit missing or not an ancestor, or a change that is
+ *      not a plain file change: EVALUATE.
  *   7. A changed eval file or eval input, or a change outside `allowPaths`:
  *      EVALUATE.
  *   8. A changed path reached through a symbolic link: EVALUATE.
@@ -291,7 +289,15 @@ async function locateInput(checkoutRoot: string, path: string): Promise<InputLoc
   return { kind: 'inside', repositoryPath: relative(checkoutRoot, target).split(sep).join('/') };
 }
 
-type InputFinding = { code: 'INPUT_OUTSIDE_CHECKOUT' | 'INPUT_NOT_COMMITTED'; reason: string };
+type InputFinding = {
+  code: 'INPUT_OUTSIDE_CHECKOUT' | 'INPUT_NOT_COMMITTED' | 'GIT_UNAVAILABLE';
+  reason: string;
+};
+
+const INPUT_VERIFICATION_UNAVAILABLE: InputFinding = {
+  code: 'GIT_UNAVAILABLE',
+  reason: 'Git could not verify that the eval inputs are regular files in the checked-out commit.',
+};
 
 function outsideCheckout(path: string): InputFinding {
   return {
@@ -307,20 +313,32 @@ function notCommitted(path: string): InputFinding {
   };
 }
 
-/**
- * Checks every eval file and every file an eval names before any of them is
- * read for validation or evaluation. Each must be inside the checkout and, when
- * Git can say so, a regular file in the checked-out commit: anything else is
- * not reviewed with the change and could be a secret on the CI machine, such
- * as the process environment, a token in `.git/config`, or an ignored `.env`.
- * Without Git only the `.git` directory is refused by name.
- */
+async function findUncommittedInput(
+  repository: GitRepository,
+  head: string,
+  located: ReadonlyMap<string, string>,
+): Promise<InputFinding | undefined> {
+  const committed = await repository.committedFiles(head, [...located.keys()]);
+  if (committed === undefined) return INPUT_VERIFICATION_UNAVAILABLE;
+  for (const [repositoryPath, path] of located) {
+    if (!committed.has(repositoryPath)) return notCommitted(path);
+  }
+  return undefined;
+}
+
+/** Verify eval files before reading their references, then verify the referenced files. */
 async function findUnsafeInput(
   manifest: SuiteManifest,
   checkout: Checkout,
 ): Promise<InputFinding | undefined> {
-  const located = new Map<string, string>();
-  const check = async (path: string): Promise<InputFinding | 'missing' | undefined> => {
+  const repository = checkout.repository;
+  const head = await repository?.headCommit();
+  if (repository === undefined || head === undefined) return INPUT_VERIFICATION_UNAVAILABLE;
+
+  const check = async (
+    path: string,
+    located: Map<string, string>,
+  ): Promise<InputFinding | 'missing' | undefined> => {
     const location = await locateInput(checkout.root, path);
     if (location.kind === 'outside') return outsideCheckout(path);
     if (location.kind === 'missing') return 'missing';
@@ -331,10 +349,19 @@ async function findUnsafeInput(
     return undefined;
   };
 
+  const locatedEvals = new Map<string, string>();
+  const readableEvals: string[] = [];
   for (const evalFile of manifest.evalFiles) {
-    const finding = await check(evalFile);
+    const finding = await check(evalFile, locatedEvals);
     if (finding === 'missing') continue;
     if (finding !== undefined) return finding;
+    readableEvals.push(evalFile);
+  }
+  const uncommittedEval = await findUncommittedInput(repository, head, locatedEvals);
+  if (uncommittedEval !== undefined) return uncommittedEval;
+
+  const locatedReferences = new Map<string, string>();
+  for (const evalFile of readableEvals) {
     let parsed: unknown;
     try {
       parsed = JSON.parse(await readFile(evalFile, 'utf8')) as unknown;
@@ -347,20 +374,12 @@ async function findUnsafeInput(
       ...references.referenceDocumentFiles,
     ];
     for (const input of inputs) {
-      const inputFinding = await check(input);
+      const inputFinding = await check(input, locatedReferences);
       if (inputFinding !== undefined && inputFinding !== 'missing') return inputFinding;
     }
   }
 
-  const repository = checkout.repository;
-  const head = repository === undefined ? undefined : await repository.headCommit();
-  if (repository === undefined || head === undefined || located.size === 0) return undefined;
-  const committed = await repository.committedFiles(head, [...located.keys()]);
-  if (committed === undefined) return undefined;
-  for (const [repositoryPath, path] of located) {
-    if (!committed.has(repositoryPath)) return notCommitted(path);
-  }
-  return undefined;
+  return findUncommittedInput(repository, head, locatedReferences);
 }
 
 function isMissingPath(error: unknown): boolean {

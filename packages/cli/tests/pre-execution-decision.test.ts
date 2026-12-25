@@ -449,32 +449,37 @@ describe('pre-execution EVALUATE for unverifiable checkouts', { timeout: 60_000 
     expect(decision.reasonCode).toBe('CHECKOUT_NOT_CLEAN');
   });
 
-  it('evaluates when Git cannot be run', async () => {
+  it('blocks when Git cannot verify the checkout inputs, even with prior evidence', async () => {
     const repository = await createSuiteRepository();
     const priorEvidenceFile = await writeEvidence(repository);
     const unavailableGit: GitRunner = () =>
       Promise.resolve({ kind: 'failed', reason: 'git_unavailable' });
+    const validate = vi.fn(validateEvalFile);
 
     const decision = decisionOf(
-      await decide(repository, { priorEvidenceFile, git: unavailableGit }),
+      await decide(repository, {
+        priorEvidenceFile,
+        git: unavailableGit,
+        validateEvalFile: validate,
+      }),
     );
 
-    expect(decision.reasonCode).toBe('GIT_UNAVAILABLE');
+    expect(decision).toMatchObject({ decision: 'BLOCK', reasonCode: 'GIT_UNAVAILABLE' });
+    expect(validate).not.toHaveBeenCalled();
   });
 
-  it('recognizes evidence inside the checkout even when Git cannot report the root', async () => {
+  it('evaluates when Git verifies the inputs but cannot list changes', async () => {
     const repository = await createSuiteRepository();
     const priorEvidenceFile = await writeEvidence(repository);
-    const insideCheckout = repository.path('evidence.json');
-    await writeFile(insideCheckout, await readFile(priorEvidenceFile, 'utf8'), 'utf8');
-    const unavailableGit: GitRunner = () =>
-      Promise.resolve({ kind: 'failed', reason: 'git_unavailable' });
+    const realGit = await gitWithOverrides(repository, () => undefined);
+    const git: GitRunner = (directory, args, input) =>
+      args.includes('diff')
+        ? Promise.resolve({ kind: 'failed', reason: 'timed_out' })
+        : realGit(directory, args, input);
 
-    const decision = decisionOf(
-      await decide(repository, { priorEvidenceFile: insideCheckout, git: unavailableGit }),
-    );
+    const decision = decisionOf(await decide(repository, { priorEvidenceFile, git }));
 
-    expect(decision.reasonCode).toBe('EVIDENCE_INSIDE_CHECKOUT');
+    expect(decision).toMatchObject({ decision: 'EVALUATE', reasonCode: 'GIT_UNAVAILABLE' });
   });
 });
 
@@ -557,22 +562,17 @@ describe('pre-execution BLOCK', { timeout: 60_000 }, () => {
     expect(decision.reasonCode).toBe('TRUSTED_MANIFEST_INSIDE_CHECKOUT');
   });
 
-  it('still blocks a trusted manifest inside the checkout when Git cannot report the root', async () => {
+  it('blocks when Git cannot resolve the checked-out commit', async () => {
     const repository = await createSuiteRepository();
-    const unavailableGit: GitRunner = () =>
-      Promise.resolve({ kind: 'failed', reason: 'git_unavailable' });
-
-    const decision = decisionOf(
-      await decide(repository, {
-        trustedManifestFile: manifestPath(repository),
-        git: unavailableGit,
-      }),
+    const git = await gitWithOverrides(repository, (args) =>
+      args.includes('HEAD^{commit}') ? Buffer.alloc(0) : undefined,
     );
+    const validate = vi.fn(validateEvalFile);
 
-    expect(decision).toMatchObject({
-      decision: 'BLOCK',
-      reasonCode: 'TRUSTED_MANIFEST_INSIDE_CHECKOUT',
-    });
+    const decision = decisionOf(await decide(repository, { git, validateEvalFile: validate }));
+
+    expect(decision).toMatchObject({ decision: 'BLOCK', reasonCode: 'GIT_UNAVAILABLE' });
+    expect(validate).not.toHaveBeenCalled();
   });
 
   it('blocks when nothing shows where the checkout being gated starts', async (context) => {
@@ -887,16 +887,23 @@ describe('pre-execution guards that need a specific setup', { timeout: 60_000 },
     expect(decision.reason).toContain('.env');
   });
 
-  it('still refuses .git by name when Git cannot list the committed files', async () => {
-    const repository = await createSuiteRepository();
-    await useEvalConfiguration(repository, { referenceDocumentFiles: ['../.git/config'] });
-    const unavailableGit: GitRunner = () =>
-      Promise.resolve({ kind: 'failed', reason: 'git_unavailable' });
+  it.each(['evals/support.autoeval.json', 'evals/data/conversation.json'])(
+    'blocks before validation when Git cannot verify %s',
+    async (path) => {
+      const repository = await createSuiteRepository();
+      const realGit = await gitWithOverrides(repository, () => undefined);
+      const git: GitRunner = (directory, args, input) =>
+        args.includes('ls-tree') && args.includes(path)
+          ? Promise.resolve({ kind: 'failed', reason: 'output_too_large' })
+          : realGit(directory, args, input);
+      const validate = vi.fn(validateEvalFile);
 
-    const decision = decisionOf(await decide(repository, { git: unavailableGit }));
+      const decision = decisionOf(await decide(repository, { git, validateEvalFile: validate }));
 
-    expect(decision).toMatchObject({ decision: 'BLOCK', reasonCode: 'INPUT_NOT_COMMITTED' });
-  });
+      expect(decision).toMatchObject({ decision: 'BLOCK', reasonCode: 'GIT_UNAVAILABLE' });
+      expect(validate).not.toHaveBeenCalled();
+    },
+  );
 
   it('evaluates when a referenced input cannot be read for fingerprinting', async () => {
     const repository = await createSuiteRepository();
@@ -911,7 +918,7 @@ describe('pre-execution guards that need a specific setup', { timeout: 60_000 },
     expect(decision.reasonCode).toBe('INPUT_UNREADABLE');
   });
 
-  it('evaluates when Git places the suite outside the repository it reports', async () => {
+  it('blocks when Git reports a root outside the checkout', async () => {
     const repository = await createSuiteRepository();
     const priorEvidenceFile = await writeEvidence(repository);
     const elsewhere = await TestRepository.create();
@@ -922,7 +929,7 @@ describe('pre-execution guards that need a specific setup', { timeout: 60_000 },
 
     const decision = decisionOf(await decide(repository, { priorEvidenceFile, git }));
 
-    expect(decision.reasonCode).toBe('SUITE_OUTSIDE_REPOSITORY');
+    expect(decision).toMatchObject({ decision: 'BLOCK', reasonCode: 'GIT_UNAVAILABLE' });
   });
 
   it('evaluates a changed path reached through a directory link in the working tree', async () => {

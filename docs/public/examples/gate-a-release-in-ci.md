@@ -363,9 +363,11 @@ evidence recorded before. A pull request then gets one of three decisions:
 
 The workflow decides in a job that has no API key, and only an `EVALUATE` runs a second job that
 reads the key from a GitHub environment, so the key moves out of your repository secrets into the
-environments `autoeval-main` and `autoeval-pull-request`, each with its own key; the comments at the
-top of the workflow list the settings and the plans that offer them. Make its `release-gate` job the required status check. A pull request from a fork
-that needs evaluations fails that check with a message, instead of being skipped. The workflow reads
+environments `autoeval-main` and `autoeval-pull-request`, each with its own key. The comments at the
+top of the workflow list the settings and the plans that offer them. To require the gate for merges,
+select the workflow from a protected source branch in a GitHub ruleset, as described in
+[Trusted baseline and evidence](../release-gating.md#4-trusted-baseline-and-evidence). A pull request
+from a fork that needs evaluations fails the gate with a message. The workflow reads
 the approved manifest and the evidence only from `main`, so protect `main`, `.github/`, and the
 manifest with branch protection and `CODEOWNERS`. A local `suite gate` then also needs
 `--trusted-manifest`. The

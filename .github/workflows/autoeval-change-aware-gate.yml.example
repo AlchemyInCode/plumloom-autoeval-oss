@@ -11,8 +11,13 @@
 #                 a read-only token.
 #   evaluate      runs only for EVALUATE, and only here is AUTOEVAL_API_KEY
 #                 available, from a GitHub environment.
-#   release-gate  always runs, and passes only when the gate really passed.
-#                 Make this job the required status check, not the other two.
+#   release-gate  reports the result of the decision and any evaluation.
+#
+# To require this gate for merges, use an active organization or enterprise
+# ruleset with "Require workflows to pass before merging". Select this workflow
+# from a protected source branch and target the branch being gated. A required
+# status check named release-gate can be reported by a pull request's workflow.
+# See "Trusted baseline and evidence" in docs/public/release-gating.md for setup.
 #
 # Repository values:
 #   - secret    AUTOEVAL_WORKSPACE_ID (a secret so that logs mask it; it is not
@@ -328,7 +333,8 @@ jobs:
 
   release-gate:
     needs: [decide, evaluate]
-    # Always runs, so a gate that was skipped or failed never counts as passed.
+    # The ruleset requires the approved workflow. This job checks that its
+    # decision succeeded and that any required evaluation passed.
     if: always()
     runs-on: ubuntu-latest
     permissions: {}

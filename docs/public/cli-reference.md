@@ -551,6 +551,9 @@ When the manifest has a `preExecution` policy, a pre-execution step decides `ALL
   read `preExecutionDecision`. It cannot be combined with `--evidence-out`
   (`DECISION_ONLY_WITH_EVIDENCE_OUT`), and needs a policy (`PRE_EXECUTION_NOT_CONFIGURED`).
 
+The decision is `BLOCK` with reason `GIT_UNAVAILABLE` if Git cannot verify the eval input files in
+`HEAD`. Once the inputs are verified, missing evidence or uncertainty about changes gives `EVALUATE`.
+
 `ALLOW` and `BLOCK` submit nothing and emit `preExecutionDecision`, `decisionSource` (`RULE_BASED`),
 and `preExecution` (`reasonCode`, `reason`, and, when present, `priorEvidence`, `changedPathCount`,
 and `changedProtectedFields`); so does `EVALUATE` with `--decision-only`. Otherwise, for `EVALUATE`,

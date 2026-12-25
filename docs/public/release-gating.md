@@ -676,11 +676,11 @@ By default `suite gate` evaluates on every run, so a README fix costs as many to
 change. A suite can opt in to a pre-execution step that runs before any API key is read and decides
 whether this change needs fresh evaluations:
 
-| Decision   | When                                                                                                                                                                                                 | What happens                                         | Exit                        |
-| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | --------------------------- |
-| `ALLOW`    | every changed path is allowed, and an earlier statistical `PASS` still covers this configuration                                                                                                     | nothing is submitted; no key and no network are used | `0`                         |
-| `EVALUATE` | anything else may affect behavior, or the evidence is missing, expired, or does not match                                                                                                            | the suite runs and the statistical gate decides      | unchanged: `0`, `1`, or `5` |
-| `BLOCK`    | a protected gate field differs from the approved manifest, there is no approved manifest, an eval names a file that is outside the checkout or not committed, or the checkout's root cannot be found | nothing is submitted                                 | `1`, `PRE_EXECUTION_BLOCK`  |
+| Decision   | When                                                                                                                                              | What happens                                         | Exit                        |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | --------------------------- |
+| `ALLOW`    | every changed path is allowed, and an earlier statistical `PASS` still covers this configuration                                                  | nothing is submitted; no key and no network are used | `0`                         |
+| `EVALUATE` | anything else may affect behavior, or the evidence is missing, expired, or does not match                                                         | the suite runs and the statistical gate decides      | unchanged: `0`, `1`, or `5` |
+| `BLOCK`    | the approved manifest cannot be verified, a protected field differs, or the eval inputs cannot be verified as committed files inside the checkout | nothing is submitted                                 | `1`, `PRE_EXECUTION_BLOCK`  |
 
 An invalid manifest or eval file is a `BLOCK` too; it keeps its existing error and exits `2`, before
 anything runs. `ALLOW` is a rule-based decision: human and JSON output label it as such, never as a
@@ -766,15 +766,13 @@ outside the checkout being gated:
   record's `commit` is the commit that run was for: the CLI accepts any ancestor of the checked-out
   commit, so a record naming a commit of the pull request would hide the pull request's own changes.
 
-The checkout is the Git repository that holds the manifest. When Git cannot report its root, the CLI
-uses the nearest directory above the manifest that holds a `.git` entry, and when there is none the
-decision is `BLOCK`: a trusted manifest cannot be shown to be outside a checkout whose root is
-unknown. Every eval file, and every file an eval names, must also be a file committed in the
-checked-out commit, inside the checkout. Anything else, named directly or reached through a symbolic
-link, is a `BLOCK` whether or not there is evidence, decided before any of these files is read: it is
-not reviewed with the change, and it could be a secret on the CI machine, such as the process
-environment that holds the API key, a token in `.git/config`, or an ignored `.env` file. When Git
-cannot list the committed files, only paths under `.git` are refused by name.
+The checkout is the Git repository that holds the manifest. An unknown checkout root gives `BLOCK`.
+Every eval file and every file it names must be inside that checkout and committed as a regular file
+in `HEAD`. The CLI verifies the eval files before reading them, then verifies the files they name
+before validation. Files outside the checkout, uncommitted files, and files under `.git` give
+`BLOCK`, including when reached through a symbolic link. If Git cannot verify which inputs are
+committed, the decision is `BLOCK` with reason `GIT_UNAVAILABLE`. Once the inputs are verified,
+missing evidence or uncertainty about what changed still gives `EVALUATE`.
 
 [`.github/workflows/autoeval-change-aware-gate.yml.example`](../../.github/workflows/autoeval-change-aware-gate.yml.example)
 does both for GitHub Actions, in three jobs:
@@ -792,8 +790,18 @@ does both for GitHub Actions, in three jobs:
   environment secrets and branch rules on public repositories only, and Free, Pro, and Team offer
   required reviewers on public repositories only.
 - `release-gate` always runs and passes only when the decision was `ALLOW` or the evaluation passed.
-  Make it the required status check: GitHub counts a skipped job as successful, so requiring
-  `evaluate` would let a skipped gate pass.
+
+To use the example as a required gate, an administrator needs to set up an active organization or
+enterprise ruleset targeting the repository and branch being gated. Under **Require workflows to
+pass before merging**, select the workflow file from a protected source branch. The rule requires
+that version of the workflow. A required status check named `release-gate`, even with GitHub Actions
+as its expected source, can be reported by a workflow from the pull request. See
+[GitHub's ruleset workflow requirements](https://docs.github.com/en/enterprise-cloud@latest/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-workflows-to-pass-before-merging).
+
+If your plan does not offer required workflows, run the gate in a trusted CI service. Have its
+GitHub App report the verdict for the candidate commit and require the check from that App. Keep
+the App credentials outside pull request workflows. See
+[setting the expected source of a status check](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-status-checks-to-pass-before-merging).
 
 Runs on `main` record evidence. A pull request reads the approved manifest from the commit of `main`
 it is merged into, and accepts evidence only from a successful run for a commit of `main` that had the

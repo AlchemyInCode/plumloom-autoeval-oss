@@ -63,5 +63,6 @@ A suite with a `preExecution` policy also carries `preExecutionDecision`:
   needs the approved manifest, which CI passes with `--trusted-manifest`; ask the user where it comes
   from. With `INPUT_OUTSIDE_CHECKOUT` or `INPUT_NOT_COMMITTED`, an eval names a file outside the
   repository, one that is not committed, or one under `.git`; the gate stops before reading it. The
-  file has to be committed to the repository and named from there. Do not edit the manifest, the
-  policy, or the evidence to get past a `BLOCK`.
+  file has to be committed to the repository and named from there. A `BLOCK` with `GIT_UNAVAILABLE`
+  means Git could not verify the eval inputs in `HEAD`. Check that CI can read the checked-out commit.
+  Do not edit the manifest, the policy, or the evidence to get past a `BLOCK`.

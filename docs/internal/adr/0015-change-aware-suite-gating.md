@@ -25,8 +25,8 @@ has one, `suite gate` runs a pre-execution step before it resolves a credential,
 - `BLOCK` (`gate_failed`, `PRE_EXECUTION_BLOCK`, exit `1`) when the approved manifest is missing,
   unusable, inside the checkout, or differs in suite membership, gate policies, or the pre-execution
   policy; when the checkout's root cannot be found, so that the approved manifest cannot be shown to
-  be outside it; or when an eval file or a file it references is not a file committed in the
-  checked-out commit, inside the checkout. That last check runs before anything reads those files.
+  be outside it; or when an eval file or a file it references cannot be verified as a regular file
+  committed in `HEAD` inside the checkout. Git verifies each file before the CLI reads it.
   An invalid manifest or eval file is also a `BLOCK`, with its existing error and exit `2`.
 
 `--decision-only` reports the decision and stops before any credential, network access, or
@@ -51,10 +51,11 @@ available to whoever wrote it. The sample workflow therefore decides in a job wi
 read-only token, and reads the key only in a separate job that runs for `EVALUATE`, from a GitHub
 environment: one, with its own key, that only the protected branch may use for its runs, and one for
 pull requests whose required reviewers, where the plan offers them, approve each evaluation first.
-Its last job always runs and is the required check, because GitHub counts a skipped job as a passed
-check. An eval may read only files committed in the checked-out commit, because any other file on
-the runner, such as the process environment, a token in `.git/config`, or an ignored `.env`, could
-hold a secret.
+Its last job always runs and reports the verdict. To require the gate for merges, a GitHub ruleset
+requires the workflow from a protected source branch. A job name alone does not identify that
+workflow. Repositories without required workflows can require a check from a trusted GitHub App.
+An eval may read only files committed in the checked-out commit, because other files on the runner
+could hold secrets.
 
 Backend settings that the CLI cannot see are bounded by `evidenceMaxAgeHours`, as agreed for the
 first version, instead of being checked with an API call that `ALLOW` must not make.
@@ -62,8 +63,8 @@ first version, instead of being checked with an API call that `ALLOW` must not m
 Git is run read-only with a fixed argument list, no shell, a timeout, and an output limit, by an
 absolute path that is not inside the checkout, and without the API key or the GitHub token in its
 environment. Its output is decoded exactly, a leading byte order mark included, so a path is never
-read as a different one. Any Git problem leads to `EVALUATE`, except that a checkout whose root
-neither Git nor a `.git` entry shows is a `BLOCK`.
+read as a different one. Git failures that prevent verifying input provenance give `BLOCK`. Once
+the inputs are verified, Git failures during evidence or change checks give `EVALUATE`.
 
 ## Consequences
 
