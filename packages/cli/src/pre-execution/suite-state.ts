@@ -147,7 +147,7 @@ export async function collectSuiteState(request: SuiteStateRequest): Promise<Sui
   const changedWhileRead = (path: string): SuiteStateOutcome => ({
     ok: false,
     problem: 'input_unreadable',
-    detail: problemDetail('input_unreadable', path),
+    detail: `${JSON.stringify(path)} changed while it was being read for fingerprinting`,
   });
 
   for (const entry of request.manifest.entries) {

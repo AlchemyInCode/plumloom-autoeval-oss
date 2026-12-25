@@ -27,6 +27,7 @@ const MAX_SYMBOLIC_LINKS = 10_000;
 const FULL_COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 export const SYMBOLIC_LINK_MODE = '120000';
+const REGULAR_FILE_MODES: ReadonlySet<string> = new Set(['100644', '100755']);
 
 /** Options applied to every Git invocation. */
 export const GIT_FIXED_OPTIONS: readonly string[] = ['-c', 'core.fsmonitor=false'];
@@ -383,6 +384,34 @@ export class GitRepository {
     return changes === undefined
       ? { kind: 'unclassifiable', detail: 'the Git diff could not be read safely' }
       : { kind: 'changes', changes };
+  }
+
+  /**
+   * Which of `paths` are regular files in `commit`, or `undefined` when Git
+   * cannot say. Paths are matched literally, never as patterns.
+   */
+  async committedFiles(
+    commit: string,
+    paths: readonly string[],
+  ): Promise<ReadonlySet<string> | undefined> {
+    if (!isFullCommitId(commit)) return undefined;
+    if (paths.length === 0) return new Set();
+    const result = await this.#runGit([
+      '--literal-pathspecs',
+      'ls-tree',
+      '-r',
+      '-z',
+      '--full-tree',
+      commit,
+      '--',
+      ...paths,
+    ]);
+    if (result.kind !== 'exited' || result.exitCode !== 0) return undefined;
+    const entries = parseTreeListing(result.stdout);
+    if (entries === undefined) return undefined;
+    return new Set(
+      entries.filter((entry) => REGULAR_FILE_MODES.has(entry.mode)).map((entry) => entry.path),
+    );
   }
 
   /** Every symbolic link committed in `commit`, or `undefined` when they cannot all be read. */

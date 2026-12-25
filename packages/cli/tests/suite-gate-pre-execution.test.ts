@@ -875,6 +875,27 @@ describe('suite gate --decision-only', { timeout: 60_000 }, () => {
     expect(store.read).not.toHaveBeenCalled();
   });
 
+  it('reports an unusable manifest at once, without reading the key', async () => {
+    const repository = await createSuiteRepository();
+    await repository.write('autoeval.suite.yaml', 'evals: [\n');
+    repository.commit('Break the manifest');
+    const fetchImplementation = createForbiddenNetwork();
+    const store = createForbiddenCredentialStore();
+
+    const run = await runSuiteGate({
+      repository,
+      command: { decisionOnly: true },
+      environment: { GITHUB_REPOSITORY_ID: REPOSITORY_ID },
+      fetchImplementation,
+      store,
+    });
+
+    expect(run.error?.exitCode).toBe(2);
+    expect(run.stdout).toBe('');
+    expect(fetchImplementation).not.toHaveBeenCalled();
+    expect(store.read).not.toHaveBeenCalled();
+  });
+
   it('refuses a suite without a pre-execution policy instead of reading the key', async () => {
     const repository = await createSuiteRepository();
     await repository.write('autoeval.suite.yaml', UNGATED_SUITE);

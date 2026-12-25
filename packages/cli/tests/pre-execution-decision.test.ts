@@ -17,7 +17,12 @@ import {
   type PreExecutionOutcome,
   type PreExecutionRequest,
 } from '../src/pre-execution/decision.js';
-import { createGitRunner, findGitExecutable, type GitRunner } from '../src/pre-execution/git.js';
+import {
+  createGitRunner,
+  findEnclosingCheckout,
+  findGitExecutable,
+  type GitRunner,
+} from '../src/pre-execution/git.js';
 import {
   BACKEND_ORIGIN,
   CLI_VERSION,
@@ -80,6 +85,23 @@ async function decideAfterChange(change: (repository: TestRepository) => Promise
   await change(repository);
   repository.commit('Candidate change');
   return decisionOf(await decide(repository, { priorEvidenceFile }));
+}
+
+/** Rewrites the eval file's configuration with `changes` and commits it. */
+async function useEvalConfiguration(
+  repository: TestRepository,
+  changes: Record<string, unknown>,
+  options: { stageOnly?: readonly string[] } = {},
+): Promise<void> {
+  const evalFile = JSON.parse(evalFileContent()) as { configuration: Record<string, unknown> };
+  Object.assign(evalFile.configuration, changes);
+  await repository.write('evals/support.autoeval.json', `${JSON.stringify(evalFile, null, 2)}\n`);
+  if (options.stageOnly === undefined) {
+    repository.commit('Change the eval configuration');
+  } else {
+    repository.git(['add', '--', ...options.stageOnly]);
+    repository.commitStaged('Change the eval configuration');
+  }
 }
 
 describe('pre-execution ALLOW', { timeout: 60_000 }, () => {
@@ -234,6 +256,25 @@ describe(
 
       expect(decision.reasonCode).toBe('SYMLINK_CHANGE');
     });
+
+    // A file name with a backslash and a colon cannot exist on Windows.
+    it.runIf(process.platform !== 'win32')(
+      'follows a link target such as C:\\notes.md as Linux does, next to the link',
+      async () => {
+        const repository = await createSuiteRepository();
+        await repository.write('docs/C:\\notes.md', 'Answer briefly.\n');
+        repository.addSymbolicLink('docs/system-prompt.txt', 'C:\\notes.md');
+        repository.git(['checkout', '--', 'docs/system-prompt.txt']);
+        repository.commit('Keep the prompt in a linked file');
+        const priorEvidenceFile = await writeEvidence(repository);
+        await repository.write('docs/C:\\notes.md', 'Answer at length.\n');
+        repository.commit('Edit the linked prompt');
+
+        const decision = decisionOf(await decide(repository, { priorEvidenceFile }));
+
+        expect(decision.reasonCode).toBe('SYMLINK_CHANGE');
+      },
+    );
 
     it('evaluates a submodule update that .gitmodules marks as ignored', async () => {
       const repository = await createSuiteRepository();
@@ -534,9 +575,11 @@ describe('pre-execution BLOCK', { timeout: 60_000 }, () => {
     });
   });
 
-  it('blocks when nothing shows where the checkout being gated starts', async () => {
+  it('blocks when nothing shows where the checkout being gated starts', async (context) => {
     const repository = await createSuiteRepository();
     await rm(join(repository.root, '.git'), { recursive: true, force: true });
+    // A .git above the temporary directory would make that the checkout.
+    if ((await findEnclosingCheckout(repository.root)) !== undefined) context.skip();
 
     const decision = decisionOf(await decide(repository));
 
@@ -763,29 +806,97 @@ describe('pre-execution guards that need a specific setup', { timeout: 60_000 },
     },
   );
 
-  // A file link needs extra rights on Windows; the Linux CI job runs this.
-  it.runIf(process.platform !== 'win32')(
-    'blocks an eval input that links to a file outside the checkout',
-    async () => {
-      const repository = await createSuiteRepository();
-      const outside = join(await temporaryDirectory('autoeval-outside-'), 'environ');
-      await writeFile(outside, 'SECRET=value\n', 'utf8');
-      await symlink(outside, repository.path('docs/policy/linked.md'));
-      const evalFile = JSON.parse(evalFileContent()) as {
-        configuration: { referenceDocumentFiles: string[] };
-      };
-      evalFile.configuration.referenceDocumentFiles = ['../docs/policy/linked.md'];
-      await repository.write(
-        'evals/support.autoeval.json',
-        `${JSON.stringify(evalFile, null, 2)}\n`,
-      );
-      repository.commit('Reference a linked file');
+  it('refuses an input outside the checkout before validation reads anything', async () => {
+    const repository = await createSuiteRepository();
+    const outside = join(await temporaryDirectory('autoeval-outside-'), 'policy.md');
+    await writeFile(outside, '# Policy kept elsewhere\n', 'utf8');
+    await useEvalConfiguration(repository, { referenceDocumentFiles: [outside] });
+    const validateEvalFile = vi.fn(() => Promise.resolve());
 
-      const decision = decisionOf(await decide(repository));
+    const decision = decisionOf(await decide(repository, { validateEvalFile }));
 
-      expect(decision).toMatchObject({ decision: 'BLOCK', reasonCode: 'INPUT_OUTSIDE_CHECKOUT' });
-    },
-  );
+    expect(decision.reasonCode).toBe('INPUT_OUTSIDE_CHECKOUT');
+    expect(validateEvalFile).not.toHaveBeenCalled();
+  });
+
+  it('blocks an eval file that is outside the checkout', async () => {
+    const repository = await createSuiteRepository();
+    const outsideEval = join(
+      await temporaryDirectory('autoeval-outside-'),
+      'support.autoeval.json',
+    );
+    await writeFile(outsideEval, evalFileContent(), 'utf8');
+    await repository.write(
+      'autoeval.suite.yaml',
+      SUITE_MANIFEST.replace('./evals/support.autoeval.json', JSON.stringify(outsideEval)),
+    );
+    repository.commit('Name an eval file outside the repository');
+
+    const decision = decisionOf(await decide(repository));
+
+    expect(decision).toMatchObject({ decision: 'BLOCK', reasonCode: 'INPUT_OUTSIDE_CHECKOUT' });
+    expect(decision.reason).toContain(JSON.stringify(outsideEval));
+  });
+
+  it('blocks an artifact file that is outside the checkout', async () => {
+    const repository = await createSuiteRepository();
+    const outside = join(await temporaryDirectory('autoeval-outside-'), 'conversation.json');
+    await writeFile(outside, '{ "messages": [] }\n', 'utf8');
+    await useEvalConfiguration(repository, { artifactFile: outside });
+
+    const decision = decisionOf(await decide(repository));
+
+    expect(decision).toMatchObject({ decision: 'BLOCK', reasonCode: 'INPUT_OUTSIDE_CHECKOUT' });
+  });
+
+  it('blocks an eval input reached through a directory link that leaves the checkout', async () => {
+    const repository = await createSuiteRepository();
+    const outside = await temporaryDirectory('autoeval-outside-');
+    await writeFile(join(outside, 'environ'), 'SECRET=value\n', 'utf8');
+    // A junction needs no extra rights on Windows; elsewhere it is an ordinary directory link.
+    await symlink(outside, repository.path('docs/linked'), 'junction');
+    await useEvalConfiguration(
+      repository,
+      { referenceDocumentFiles: ['../docs/linked/environ'] },
+      { stageOnly: ['evals/support.autoeval.json'] },
+    );
+
+    const decision = decisionOf(await decide(repository));
+
+    expect(decision).toMatchObject({ decision: 'BLOCK', reasonCode: 'INPUT_OUTSIDE_CHECKOUT' });
+  });
+
+  it('blocks an eval input under .git, such as a token kept in .git/config', async () => {
+    const repository = await createSuiteRepository();
+    await useEvalConfiguration(repository, { referenceDocumentFiles: ['../.git/config'] });
+
+    const decision = decisionOf(await decide(repository));
+
+    expect(decision).toMatchObject({ decision: 'BLOCK', reasonCode: 'INPUT_NOT_COMMITTED' });
+  });
+
+  it('blocks an eval input that is not committed, such as an ignored .env file', async () => {
+    const repository = await createSuiteRepository();
+    await repository.write('.gitignore', '.env\n');
+    await repository.write('.env', 'TOKEN=value\n');
+    await useEvalConfiguration(repository, { referenceDocumentFiles: ['../.env'] });
+
+    const decision = decisionOf(await decide(repository));
+
+    expect(decision).toMatchObject({ decision: 'BLOCK', reasonCode: 'INPUT_NOT_COMMITTED' });
+    expect(decision.reason).toContain('.env');
+  });
+
+  it('still refuses .git by name when Git cannot list the committed files', async () => {
+    const repository = await createSuiteRepository();
+    await useEvalConfiguration(repository, { referenceDocumentFiles: ['../.git/config'] });
+    const unavailableGit: GitRunner = () =>
+      Promise.resolve({ kind: 'failed', reason: 'git_unavailable' });
+
+    const decision = decisionOf(await decide(repository, { git: unavailableGit }));
+
+    expect(decision).toMatchObject({ decision: 'BLOCK', reasonCode: 'INPUT_NOT_COMMITTED' });
+  });
 
   it('evaluates when a referenced input cannot be read for fingerprinting', async () => {
     const repository = await createSuiteRepository();
@@ -816,6 +927,8 @@ describe('pre-execution guards that need a specific setup', { timeout: 60_000 },
 
   it('evaluates a changed path reached through a directory link in the working tree', async () => {
     const repository = await createSuiteRepository();
+    // No eval input under docs/: one read through the link would be refused as uncommitted first.
+    await useEvalConfiguration(repository, { referenceDocumentFiles: undefined });
     const priorEvidenceFile = await writeEvidence(repository);
     await repository.write('docs/guide.md', '# Guide\n\nRevised.\n');
     repository.commit('Edit an allowed file');

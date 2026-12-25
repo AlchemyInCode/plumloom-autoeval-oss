@@ -170,13 +170,36 @@ describe('Git repository reads', { timeout: 60_000 }, () => {
   });
 
   it('treats a repository root that Git reports in invalid UTF-8 as no repository', async () => {
-    const directory = await temporaryDirectory('autoeval-root-');
+    const parent = await temporaryDirectory('autoeval-root-');
+    // Lossy decoding would turn the 0xFF byte into U+FFFD and find this directory.
+    await mkdir(join(parent, 'root\uFFFD'));
     const runner = fixedRunner({
       kind: 'exited',
       exitCode: 0,
-      stdout: Buffer.concat([Buffer.from(directory), Buffer.from([0xff, 0x0a])]),
+      stdout: Buffer.concat([Buffer.from(join(parent, 'root')), Buffer.from([0xff, 0x0a])]),
     });
-    expect(await openGitRepository(directory, runner)).toBeUndefined();
+    expect(await openGitRepository(parent, runner)).toBeUndefined();
+  });
+
+  it('says which paths are regular files in a commit, and nothing else', async () => {
+    const test = await TestRepository.create();
+    await test.write('docs/a.md', 'a\n');
+    test.git(['add', 'docs/a.md']);
+    test.addSymbolicLink('docs/link', 'a.md');
+    // commitStaged, because `git add -A` would drop the link that is only in the index.
+    const head = test.commitStaged('First');
+    expect(test.git(['ls-tree', '-r', '--name-only', head])).toContain('docs/link');
+    await test.write('docs/untracked.md', 'untracked\n');
+    const repository = await openGitRepository(test.root);
+
+    expect(
+      await repository?.committedFiles(head, [
+        'docs/a.md',
+        'docs/link',
+        'docs/untracked.md',
+        'docs/missing.md',
+      ]),
+    ).toEqual(new Set(['docs/a.md']));
   });
 });
 
