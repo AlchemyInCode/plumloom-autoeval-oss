@@ -498,7 +498,7 @@ continues.
 Exit codes: `0` when the suite finished (including with per-eval failures recorded), otherwise
 the standard usage, auth, network, and run-failure codes.
 
-### `autoeval suite gate --manifest <yaml-or-json-file> [--workspace <workspace-id>] [--judge-model-id <uuid>] [--primary-model-id <uuid>] [--concurrency <n>] [--stagger-ms <ms>] [--trusted-manifest <file>] [--prior-evidence <file>] [--evidence-out <file>] [--repository-id <id>]`
+### `autoeval suite gate --manifest <yaml-or-json-file> [--workspace <workspace-id>] [--judge-model-id <uuid>] [--primary-model-id <uuid>] [--concurrency <n>] [--stagger-ms <ms>] [--trusted-manifest <file>] [--prior-evidence <file>] [--evidence-out <file>] [--repository-id <id>] [--decision-only]`
 
 Same options as `suite run`. Runs the same execution and results planes, then applies the pure
 gate plane and exits non-zero for any non-`PASS` verdict.
@@ -546,11 +546,16 @@ When the manifest has a `preExecution` policy, a pre-execution step decides `ALL
   must not exist yet.
 - `--repository-id <id>`: a stable repository identity of 1 to 256 characters, for CI systems other
   than GitHub Actions. Defaults to `GITHUB_REPOSITORY_ID`.
+- `--decision-only`: report the decision and stop, without reading a key, contacting the API, or
+  submitting anything. `EVALUATE` exits `0` like `ALLOW`, so this is not a release gate on its own:
+  read `preExecutionDecision`. It cannot be combined with `--evidence-out`
+  (`DECISION_ONLY_WITH_EVIDENCE_OUT`), and needs a policy (`PRE_EXECUTION_NOT_CONFIGURED`).
 
 `ALLOW` and `BLOCK` submit nothing and emit `preExecutionDecision`, `decisionSource` (`RULE_BASED`),
 and `preExecution` (`reasonCode`, `reason`, and, when present, `priorEvidence`, `changedPathCount`,
-and `changedProtectedFields`). For `EVALUATE`, `preExecutionDecision` and `preExecution` are added to
-the payload above, with `evidenceOutput` when `--evidence-out` is used.
+and `changedProtectedFields`); so does `EVALUATE` with `--decision-only`. Otherwise, for `EVALUATE`,
+`preExecutionDecision` and `preExecution` are added to the payload above, with `evidenceOutput` when
+`--evidence-out` is used.
 
 Exit codes: `0` for `PASS` and `ALLOW`; `1` for `FAIL` (`SUITE_GATE_FAIL`), `INCONCLUSIVE`
 (`SUITE_GATE_INCONCLUSIVE`), and `BLOCK` (`PRE_EXECUTION_BLOCK`); `2` for an invalid manifest or

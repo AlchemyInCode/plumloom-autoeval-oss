@@ -676,16 +676,24 @@ By default `suite gate` evaluates on every run, so a README fix costs as many to
 change. A suite can opt in to a pre-execution step that runs before any API key is read and decides
 whether this change needs fresh evaluations:
 
-| Decision   | When                                                                                             | What happens                                         | Exit                        |
-| ---------- | ------------------------------------------------------------------------------------------------ | ---------------------------------------------------- | --------------------------- |
-| `ALLOW`    | every changed path is allowed, and an earlier statistical `PASS` still covers this configuration | nothing is submitted; no key and no network are used | `0`                         |
-| `EVALUATE` | anything else may affect behavior, or the evidence is missing, expired, or does not match        | the suite runs and the statistical gate decides      | unchanged: `0`, `1`, or `5` |
-| `BLOCK`    | a protected gate field differs from the approved manifest, or there is no approved manifest      | nothing is submitted                                 | `1`, `PRE_EXECUTION_BLOCK`  |
+| Decision   | When                                                                                                                                                                                                 | What happens                                         | Exit                        |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | --------------------------- |
+| `ALLOW`    | every changed path is allowed, and an earlier statistical `PASS` still covers this configuration                                                                                                     | nothing is submitted; no key and no network are used | `0`                         |
+| `EVALUATE` | anything else may affect behavior, or the evidence is missing, expired, or does not match                                                                                                            | the suite runs and the statistical gate decides      | unchanged: `0`, `1`, or `5` |
+| `BLOCK`    | a protected gate field differs from the approved manifest, there is no approved manifest, an eval names a file that is outside the checkout or not committed, or the checkout's root cannot be found | nothing is submitted                                 | `1`, `PRE_EXECUTION_BLOCK`  |
 
 An invalid manifest or eval file is a `BLOCK` too; it keeps its existing error and exits `2`, before
 anything runs. `ALLOW` is a rule-based decision: human and JSON output label it as such, never as a
 suite `PASS`, and it never produces new evidence. Without a policy, `suite gate` behaves exactly as
 described above.
+
+`--decision-only` stops after the decision. It reports `ALLOW`, `EVALUATE`, or `BLOCK` in the form
+shown in [Output](#6-output) and exits without reading a key, contacting the API, or submitting
+anything: `0` for `ALLOW` and `EVALUATE`, `1` for `BLOCK`. It cannot be combined with
+`--evidence-out`, and a manifest without a policy is a usage error. Because `EVALUATE` exits `0`,
+`--decision-only` is not a release gate on its own: read `preExecutionDecision`. CI uses it to decide
+in a job that holds no credentials, and evaluates in another job only when the decision is
+`EVALUATE`.
 
 ### 1. Opt in with a policy
 
@@ -736,8 +744,10 @@ pre-execution policy, the content of every eval file and file it references, and
 
 - The file must not exist yet; an existing path stops the command with `EVIDENCE_OUTPUT_EXISTS`
   before anything is evaluated.
-- Nothing is recorded from an unclean checkout, or when the checkout changes while the evaluations
-  run. The reason is in the output, and the release decision is not affected.
+- Nothing is recorded from an unclean checkout, when the checkout changes while the evaluations run,
+  or when an eval reads a file whose content differs from what the record describes, even if the
+  file is changed back before the run ends. The reason is in the output, and the release decision is
+  not affected.
 - `--prior-evidence <file>` offers a record for reuse. A record that is missing, unreadable, over
   1 MiB, malformed, of another version, dated in the future, expired, or recorded for another
   repository, workspace, suite, or configuration leads to `EVALUATE`. Reusing a record never changes
@@ -756,14 +766,42 @@ outside the checkout being gated:
   record's `commit` is the commit that run was for: the CLI accepts any ancestor of the checked-out
   commit, so a record naming a commit of the pull request would hide the pull request's own changes.
 
+The checkout is the Git repository that holds the manifest. When Git cannot report its root, the CLI
+uses the nearest directory above the manifest that holds a `.git` entry, and when there is none the
+decision is `BLOCK`: a trusted manifest cannot be shown to be outside a checkout whose root is
+unknown. Every eval file, and every file an eval names, must also be a file committed in the
+checked-out commit, inside the checkout. Anything else, named directly or reached through a symbolic
+link, is a `BLOCK` whether or not there is evidence, decided before any of these files is read: it is
+not reviewed with the change, and it could be a secret on the CI machine, such as the process
+environment that holds the API key, a token in `.git/config`, or an ignored `.env` file. When Git
+cannot list the committed files, only paths under `.git` are refused by name.
+
 [`.github/workflows/autoeval-change-aware-gate.yml.example`](../../.github/workflows/autoeval-change-aware-gate.yml.example)
-does both for GitHub Actions. Runs on `main` record evidence. A pull request reads the approved
-manifest from the commit of `main` it is merged into, and accepts evidence only from a successful run
-for a commit of `main` that had the same `.github/` as is approved now, when the record names that
-same commit. Protect `.github/` and the manifest with `CODEOWNERS` and required code owner reviews, and
-keep `.github/` out of `allowPaths`; the CLI does not check whether a review happened. The workflow
-skips pull requests from forks, and GitHub reports a skipped job as successful even when the check is
-required, so gate such a pull request from a branch of your repository before merging it.
+does both for GitHub Actions, in three jobs:
+
+- `decide` runs `suite gate --decision-only` with no API key and a read-only token, so `ALLOW` and
+  `BLOCK` never involve a credential.
+- `evaluate` runs only for `EVALUATE`, and only there is `AUTOEVAL_API_KEY` available, as a secret
+  of a GitHub environment. Give each environment its own key. Pushes to `main` use `autoeval-main`,
+  which only `main` may use, so no pull request run can reach that key whatever it changes in the
+  workflow. Pull requests use `autoeval-pull-request`. With required reviewers and "Prevent
+  self-review" on it, someone other than the author approves each pull request's evaluation, after
+  reading the pull request and its `.github/` changes, before it gets the key. Without reviewers,
+  anyone who can push a branch to the repository can use that key, as with a repository secret.
+  Environment secrets, branch rules, and required reviewers depend on your plan: GitHub Free offers
+  environment secrets and branch rules on public repositories only, and Free, Pro, and Team offer
+  required reviewers on public repositories only.
+- `release-gate` always runs and passes only when the decision was `ALLOW` or the evaluation passed.
+  Make it the required status check: GitHub counts a skipped job as successful, so requiring
+  `evaluate` would let a skipped gate pass.
+
+Runs on `main` record evidence. A pull request reads the approved manifest from the commit of `main`
+it is merged into, and accepts evidence only from a successful run for a commit of `main` that had the
+same `.github/` as is approved now, when the record names that same commit. Protect `.github/` and the
+manifest with `CODEOWNERS` and required code owner reviews, and keep `.github/` out of `allowPaths`;
+the CLI does not check whether a review happened. A pull request from a fork never receives secrets,
+`AUTOEVAL_WORKSPACE_ID` included, so unless the workspace comes only from the manifest its decision
+is `EVALUATE`; `release-gate` then fails and says to gate it from a branch of your repository.
 
 On another CI system, copy the approved manifest and the artifact to a directory outside the
 checkout, make the same checks, and pass `--repository-id` with a stable identity, such as the
@@ -806,7 +844,8 @@ merged manifest as the baseline, evaluates the suite, and records new evidence.
 
 For `EVALUATE`, `preExecutionDecision` and `preExecution` are added to the existing suite gate
 payload, and `evidenceOutput` reports whether `--evidence-out` was written and, if not, why. In human
-output the reason is printed before the evaluations start.
+output the reason is printed before the evaluations start. With `--decision-only`, `EVALUATE` is
+reported in the same form as `ALLOW`, with `decisionSource` `RULE_BASED` and no suite fields.
 
 ### 7. Limits
 

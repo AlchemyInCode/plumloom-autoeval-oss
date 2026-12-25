@@ -53,11 +53,15 @@ one verbatim example.
 
 A suite with a `preExecution` policy also carries `preExecutionDecision`:
 
-- `EVALUATE`: the suite ran. Report the suite verdict as usual.
+- `EVALUATE`: the suite ran. Report the suite verdict as usual. With `--decision-only` nothing ran
+  and there is no `suiteDecision`: say that the suite needs fresh evaluations, not a verdict.
 - `ALLOW`: nothing was evaluated, because only allowed paths changed and an earlier `PASS` still
   applies. There is no `suiteDecision`. Say that the evaluations were skipped and quote
   `preExecution.reason`; do not report `PASS`.
 - `BLOCK`: nothing was evaluated. Report `preExecution.reason`, and
   `preExecution.changedProtectedFields` when it is there. With `TRUSTED_MANIFEST_MISSING`, the suite
   needs the approved manifest, which CI passes with `--trusted-manifest`; ask the user where it comes
-  from. Do not edit the manifest, the policy, or the evidence to get past a `BLOCK`.
+  from. With `INPUT_OUTSIDE_CHECKOUT` or `INPUT_NOT_COMMITTED`, an eval names a file outside the
+  repository, one that is not committed, or one under `.git`; the gate stops before reading it. The
+  file has to be committed to the repository and named from there. Do not edit the manifest, the
+  policy, or the evidence to get past a `BLOCK`.

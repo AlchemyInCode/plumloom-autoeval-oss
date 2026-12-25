@@ -24,11 +24,19 @@ has one, `suite gate` runs a pre-execution step before it resolves a credential,
   gate runs unchanged and its result keeps its existing keys.
 - `BLOCK` (`gate_failed`, `PRE_EXECUTION_BLOCK`, exit `1`) when the approved manifest is missing,
   unusable, inside the checkout, or differs in suite membership, gate policies, or the pre-execution
-  policy. An invalid manifest or eval file is also a `BLOCK`, with its existing error and exit `2`.
+  policy; when the checkout's root cannot be found, so that the approved manifest cannot be shown to
+  be outside it; or when an eval file or a file it references is not a file committed in the
+  checked-out commit, inside the checkout. That last check runs before anything reads those files.
+  An invalid manifest or eval file is also a `BLOCK`, with its existing error and exit `2`.
+
+`--decision-only` reports the decision and stops before any credential, network access, or
+evaluation, so CI can decide in a job that holds no secret.
 
 The earlier `PASS` is an evidence record (version 1) that `suite gate` writes with `--evidence-out`
 only after a statistical `PASS` of a clean checkout. It is bound to the commit and to a fingerprint of
-the configuration, including the content of every eval file and file it references. Reusing it never
+the configuration, including the content of every eval file and file it references, and it is written
+only when every file the evaluations read had exactly that content. Comparing the checkout before and
+after the run alone would miss a file changed and restored in between. Reusing a record never
 refreshes it, and `ALLOW` never writes one.
 
 Trust is supplied by CI. The CLI checks the evidence's content, not its origin, and accepts neither
@@ -38,12 +46,24 @@ that branch that had the same `.github/` as is approved now. A merged pull reque
 whose workflow was never reviewed, so being part of the branch is not enough. Branch protection with code
 owner review guards the workflow, the manifest, and the branch.
 
+A pull request run executes the workflow file of the pull request, so a secret in that run is
+available to whoever wrote it. The sample workflow therefore decides in a job with no API key and a
+read-only token, and reads the key only in a separate job that runs for `EVALUATE`, from a GitHub
+environment: one, with its own key, that only the protected branch may use for its runs, and one for
+pull requests whose required reviewers, where the plan offers them, approve each evaluation first.
+Its last job always runs and is the required check, because GitHub counts a skipped job as a passed
+check. An eval may read only files committed in the checked-out commit, because any other file on
+the runner, such as the process environment, a token in `.git/config`, or an ignored `.env`, could
+hold a secret.
+
 Backend settings that the CLI cannot see are bounded by `evidenceMaxAgeHours`, as agreed for the
 first version, instead of being checked with an API call that `ALLOW` must not make.
 
 Git is run read-only with a fixed argument list, no shell, a timeout, and an output limit, by an
 absolute path that is not inside the checkout, and without the API key or the GitHub token in its
-environment. Any Git problem leads to `EVALUATE`.
+environment. Its output is decoded exactly, a leading byte order mark included, so a path is never
+read as a different one. Any Git problem leads to `EVALUATE`, except that a checkout whose root
+neither Git nor a `.git` entry shows is a `BLOCK`.
 
 ## Consequences
 
@@ -60,3 +80,9 @@ environment. Any Git problem leads to `EVALUATE`.
 - Upgrading the CLI invalidates existing evidence once, because the fingerprint includes the version.
 - An unreadable eval file stops an opted-in suite with exit `2` before anything is evaluated, instead
   of being reported as an `ERROR` after the other evaluations have run.
+- An opted-in suite can no longer reference a file outside its repository, or one that is not
+  committed.
+- Where the plan offers no required reviewers for the repository, anyone who can push a branch can
+  use the pull request key, as with any repository secret; the decision itself never needs it.
+- A pull request from a fork that needs evaluations fails the required check, and has to be gated
+  from a branch of the repository.

@@ -351,7 +351,8 @@ preExecution:
 
 Then use
 [`.github/workflows/autoeval-change-aware-gate.yml.example`](../../../.github/workflows/autoeval-change-aware-gate.yml.example)
-instead of the workflow from step 4, with the same secrets and variables. A push to `main` runs the
+instead of the workflow from step 4. It uses the same variables and the `AUTOEVAL_WORKSPACE_ID`
+secret, while the key moves to GitHub environments, as described below. A push to `main` runs the
 same check and records evidence after a `PASS`; a push that only changes allowed paths keeps using the
 evidence recorded before. A pull request then gets one of three decisions:
 
@@ -360,9 +361,13 @@ evidence recorded before. A pull request then gets one of three decisions:
 - `EVALUATE`: anything else. The suite runs as in step 3.
 - `BLOCK`: the pull request changes the thresholds, the eval list, or the policy itself.
 
-The workflow reads the approved manifest and the evidence only from `main`, so protect `main`,
-`.github/`, and the manifest with branch protection and `CODEOWNERS`. It skips pull requests from
-forks, which GitHub reports as success even for a required check. A local `suite gate` then also needs
+The workflow decides in a job that has no API key, and only an `EVALUATE` runs a second job that
+reads the key from a GitHub environment, so the key moves out of your repository secrets into the
+environments `autoeval-main` and `autoeval-pull-request`, each with its own key; the comments at the
+top of the workflow list the settings and the plans that offer them. Make its `release-gate` job the required status check. A pull request from a fork
+that needs evaluations fails that check with a message, instead of being skipped. The workflow reads
+the approved manifest and the evidence only from `main`, so protect `main`, `.github/`, and the
+manifest with branch protection and `CODEOWNERS`. A local `suite gate` then also needs
 `--trusted-manifest`. The
 [change-aware gating reference](../release-gating.md#change-aware-gating-skip-evaluations-a-change-cannot-affect)
 covers path patterns, what always evaluates, how to land a change to a protected field, and limits
