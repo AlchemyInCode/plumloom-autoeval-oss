@@ -1,81 +1,54 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="assets/banner-light.png" />
-    <img src="assets/banner-dark.png" alt="Plumloom Autoeval — the release-confidence layer for AI-agent changes" width="100%" />
+    <img src="assets/banner-dark.png" alt="Plumloom Autoeval" width="100%" />
   </picture>
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/@plumloom/cli"><img src="https://img.shields.io/npm/v/@plumloom/cli?style=flat-square&labelColor=1b1e22&color=1fa3c4&label=npm" alt="npm" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-b23c8c?style=flat-square&labelColor=1b1e22" alt="License" /></a>
-  <img src="https://img.shields.io/badge/node-%E2%89%A522.13-a8a832?style=flat-square&labelColor=1b1e22" alt="Node" />
-  <img src="https://img.shields.io/badge/MCP-server-1fa3c4?style=flat-square&labelColor=1b1e22" alt="MCP" />
-  <img src="https://img.shields.io/badge/CI-release%20gate-b23c8c?style=flat-square&labelColor=1b1e22" alt="CI gate" />
+  <a href="https://www.npmjs.com/package/@plumloom/cli"><img src="https://img.shields.io/npm/v/@plumloom/cli?style=flat-square&labelColor=1b1e22&color=1fa3c4&label=npm" alt="npm version" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-b23c8c?style=flat-square&labelColor=1b1e22" alt="Apache-2.0 license" /></a>
+  <img src="https://img.shields.io/badge/node-%E2%89%A522.13-a8a832?style=flat-square&labelColor=1b1e22" alt="Node.js 22.13 or later" />
 </p>
 
-<p align="center">
-  <code>&gt;_</code>
-  <a href="docs/public/docs-home.md"><b>Docs</b></a> ·
-  <a href="docs/public/quickstart.md"><b>Quickstart</b></a> ·
-  <a href="docs/public/commands.md"><b>Commands</b></a> ·
-  <a href="https://plumloom.ai/free-pilot"><b>Free Pilot</b></a> ·
-  <a href="https://plumloom.ai"><b>plumloom.ai</b></a>
-</p>
+[Quickstart](#quickstart) · [Coding agents](#coding-agent-integrations) · [Documentation](#documentation) · [Plumloom](https://plumloom.ai)
 
-## Demo
+# Autoeval
 
-[![Watch Autoeval: quickstart to release gate](assets/autoeval-demo-thumbnail-v1.png)](https://vimeo.com/1237844316)
+Autoeval is an open-source CLI and MCP server for evaluating LLM and agent behavior. Powered by Plumloom's hosted EvalEngine, it helps you make evidence-based release decisions in CI.
 
-Quickstart, validate the setup, and see passing and failing release gates.
+A score from a single trial can shift on the next run because both model responses and judge scores can vary. Multiple scenario trials help you measure that variation before making a release decision.
 
----
+- **Scenario** evaluates model responses to prompts against a rubric. Scenario evaluations support multiple execution trials.
+- **Conversation** grades a recorded conversation and its outcome.
+- **Agent trace** grades an agent's recorded execution path and task outcome.
 
-**Autoeval** is an open-source CLI and MCP server that turns committed evaluation files into versioned, gated checks on AI-agent behavior, scored by the Plumloom backend. It runs from your terminal, your CI, or your coding agent.
+## Research evidence
 
-> [!NOTE]
-> **A single evaluation tells you what happened. Repeated evaluation tells you what would happen again.**
->
-> LLM outputs and judge scores vary between runs, so one passing score is one sample. Autoeval reports reliability evidence — confidence intervals and consistency statistics — so a release decision rests on more than a single number.
+Model-choice instability occurs when the selected model changes across comparisons of the same case under equivalent conditions. The benchmark covered 45 controlled single-turn chat cases with a fixed model pair, judge, and evaluation setup.
 
-<p align="center">
-  <img src="assets/reliability.png" alt="Autoeval release evidence: average score, 95% confidence interval, release bar, verdict" width="100%" />
-</p>
+| Evaluation method      | Unstable model choices | Instability rate |
+| ---------------------- | ---------------------: | ---------------: |
+| Single trial           |               11 of 45 |           24.44% |
+| Multiple trials (10)   |                3 of 45 |            6.67% |
+| **Relative reduction** |                        |       **72.73%** |
 
-## What you can evaluate
+[![Model choice changed in 11 of 45 cases with one trial and 3 of 45 cases with 10 trials](assets/evaluation-reliability-benchmark.png)](https://plumloom.ai/research/evaluation-reliability-benchmark)
 
-<p align="center">
-  <img src="assets/contexts.png" alt="Scenario, Conversation and Agent trace evaluation contexts" width="100%" />
-</p>
+[Read the benchmark and methodology](https://plumloom.ai/research/evaluation-reliability-benchmark).
 
-|                                                                       | Scenario | Conversation | Agent trace |
-| --------------------------------------------------------------------- | :------: | :----------: | :---------: |
-| **Supported evaluation context**                                      |    ✅    |      ✅      |     ✅      |
-| **Multiple trials** — confidence intervals and consistency statistics |    ✅    |      —       |      —      |
+## How Autoeval measures reliability
 
-> [!IMPORTANT]
-> Multiple trials and statistical reliability evidence apply to **scenario evaluations**. Autoeval also supports conversation and agent-trace evaluation contexts.
+- **Judge isolation** requires the judge model to differ from the primary and comparison models in a scenario evaluation.
+- **Judge calibration (Quality Standard)** uses labeled Accept and Reject anchors and evaluation criteria to align the judge with your quality expectations when a Quality Standard is configured.
+- **Multi-judge scoring** combines multiple assessments of the same output by the same judge model to reduce grading variability.
+- **Statistical reliability** measures trial-to-trial variation across multiple scenario trials, supports consistency-based auto-stop, and reports 95% confidence intervals when enough observations are available.
 
-## Where it runs
-
-|                         |                                                                                                                  |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| **`>_ CLI`**            | Author, validate, and run eval files; read scored results from the terminal.                                     |
-| **`⑂ CI release gate`** | A suite manifest lists evals and thresholds. `autoeval suite gate` exits non-zero on anything other than `PASS`. |
-| **`◇ Coding agents`**   | A local stdio MCP server exposes the same action layer as the CLI.                                               |
-| **`⚿ AI providers`**    | Connect OpenAI or Together.ai so Plumloom can run evaluations.                                                   |
-
-<p align="center">
-  <img width="100%" alt="Autoeval architecture" src="https://github.com/user-attachments/assets/4dfac43a-3934-463d-a8d8-4516fd625004" />
-</p>
-
-Eval files and the suite manifest are the only inputs you author and commit. Autoeval submits runs to Plumloom, reads back scored results, and the gate turns them into a CI pass/fail.
+Judging trials score an existing output. Scenario execution trials generate new outputs within an evaluation run.
 
 ## Quickstart
 
-**Requirements:** Node.js 22.13+ and a Plumloom CLI key (`pl_sk_…`). pnpm 11 only if building from source.
-
-1. [Connect an AI provider](https://app.plumloom.ai/ai-providers) (OpenAI or Together.ai).
-2. [Create a Plumloom API key](https://app.plumloom.ai/api-keys).
+Use Node.js 22.13 or later. In Plumloom, [connect a provider](https://app.plumloom.ai/ai-providers) (OpenAI, Anthropic, or Together.ai) and [create a CLI key](https://app.plumloom.ai/api-keys).
 
 ```bash
 npm install --global @plumloom/cli
@@ -83,180 +56,148 @@ autoeval login
 autoeval quickstart
 ```
 
-`quickstart` resolves a workspace and judge model, grades a bundled sample end to end, and prints the result. Autoeval connects to `https://api.plumloom.ai` automatically. → [Quickstart guide](docs/public/quickstart.md)
+`quickstart` runs a bundled evaluation and prints the results. See the [quickstart guide](docs/public/quickstart.md) for setup and source builds.
 
-<details>
-<summary><b>Build from source</b></summary>
+### Watch the video demo
 
-```bash
-pnpm install --frozen-lockfile && pnpm build
-```
+[![Watch the Autoeval demo, from setup to CI release gating](assets/autoeval-demo-thumbnail-v1.png)](https://vimeo.com/1237844316)
 
-In the examples below, replace `autoeval` with `node packages/cli/dist/cli.js` when running from this repository.
-</details>
+## Coding agent integrations
 
-## File-driven evaluation
+Run `autoeval` from an agent's terminal, connect [`autoeval-mcp`](docs/public/mcp.md) to call evaluation tools directly, or install the [Autoeval skill](docs/public/integration-agent-skill.md) for guided CLI workflows.
 
-An evaluation file uses the configured-run JSON accepted by `autoeval eval validate`. Artifact and reference-document paths resolve relative to the evaluation file.
+![Reliability evidence inside your agent workflow, from agent changes through Autoeval scoring to CI decisions.](assets/reliability-evidence-agent-workflow.png)
 
-```json
-{
-  "methodology": { "judgeModelId": "<judge-model-id>", "evaluatorInstructions": "..." },
-  "configuration": {
-    "contextName": "Support conversation",
-    "contextType": "conversation",
-    "artifactFile": "./data/conversation.json",
-    "referenceDocumentFiles": ["./policy/refunds.md"]
-  }
-}
-```
+- **End-to-end workflows** in [Codex and Claude Code](docs/public/integration-codex-and-claude-code.md), [Cursor](docs/public/integration-agent-skill.md#cursor), and [Kiro](docs/public/integration-agent-skill.md#kiro). The Codex directory listing installs the skill only. Use the setup guide to connect MCP.
+- **MCP and trace import** for [DeepSeek Harness](docs/public/integration-deepseek-harness.md).
+- **Skill activation only** in [Gemini CLI](docs/public/integration-agent-skill.md#gemini-cli).
+- **CLI workflow for Lovable.** Install Autoeval using npm and ask Lovable to follow the [CLI documentation](docs/public/cli-reference.md).
 
-```bash
-autoeval eval validate --input support.autoeval.json
-autoeval eval create-from --workspace <workspace-id> --input support.autoeval.json --run
-```
-
-Model-ID fields take UUIDs; copy enabled IDs from `autoeval models`. → [Write and run your own evaluation file](docs/public/examples/write-and-run-your-own-eval.md)
-
-## Gate a release in CI
-
-A suite manifest names a workspace, lists evaluation files, and declares release thresholds.
-
-```yaml
-workspace: <workspace-id>
-gate:
-  minOverall: 4.0
-  minScenario: 3.5
-evals:
-  - ./evals/refund-policy.autoeval.json
-  - file: ./evals/support-conversation.autoeval.json
-    gate:
-      metrics:
-        factuality: 4.0
-        relevance: 3.8
-```
-
-```bash
-autoeval doctor     --manifest autoeval.suite.yaml   # read-only pre-flight
-autoeval suite run  --manifest autoeval.suite.yaml   # run, no release judgment
-autoeval suite gate --manifest autoeval.suite.yaml   # apply thresholds
-```
-
-| Verdict   | `PASS` | `FAIL` / `INCONCLUSIVE` | `ERROR` |
-| --------- | :----: | :---------------------: | :-----: |
-| Exit code |  `0`   |           `1`           |   `5`   |
-
-A suite can opt in to [change-aware gating](docs/public/release-gating.md#change-aware-gating-skip-evaluations-a-change-cannot-affect): a change that only touches paths you allow, such as documentation, reuses an earlier `PASS` and exits `0` without submitting evaluations.
-
-<details>
-<summary><b>CI setup details</b></summary>
-
-Commit the manifest, every referenced eval file, and any artifacts or reference documents those evals load. Start from [`examples/suite/autoeval.suite.yaml`](examples/suite/autoeval.suite.yaml) and its fixtures under [`examples/smoke/fixtures/`](examples/smoke/fixtures/), then use `autoeval workspace list` and `autoeval models` to replace the synthetic IDs.
-
-Copy [`.github/workflows/autoeval-suite-gate.yml.example`](.github/workflows/autoeval-suite-gate.yml.example) into your repository for a ready-to-use workflow, or [`autoeval-change-aware-gate.yml.example`](.github/workflows/autoeval-change-aware-gate.yml.example) for a suite with a `preExecution` policy. See [Gate a release in CI](docs/public/examples/gate-a-release-in-ci.md) and [Release gating for CI](docs/public/release-gating.md).
-
-To require the change-aware workflow for merges, select it from a protected source branch in a [GitHub ruleset](docs/public/release-gating.md#4-trusted-baseline-and-evidence).
-
-For same-repository pull requests, the example workflow also updates one context-aware Autoeval Reliability Report comment per suite and matrix job, showing the gate verdict alongside available Standard, Judgment, and Repeatability evidence. Comment failures never replace the gate verdict or exit code. Fork pull requests are excluded because they do not receive repository secrets.
-</details>
-
-<details>
-<summary><b>Common commands</b></summary>
-
-```text
-autoeval workspace list
-autoeval models
-autoeval results <evaluation-id> <run-id>
-autoeval --json results <evaluation-id> <run-id>
-autoeval feedback <evaluation-id> <run-id>
-autoeval --json feedback <evaluation-id> <run-id>
-```
-
-See the [command guide](docs/public/commands.md), [CLI reference](docs/public/cli-reference.md), [developer guide](docs/public/developer-guide.md), and [`.env.example`](.env.example). Smoke workflows: [`examples/smoke/`](examples/smoke/) · sample configs: [`examples/evals/`](examples/evals/).
-</details>
-
-## Import OpenAI evaluations
-
-Add your OpenAI key once in the Plumloom UI under **AI Providers & Models**. The CLI uses only
-your existing Plumloom CLI key; it never requests an OpenAI key or calls OpenAI directly.
-
-```bash
-autoeval import status
-autoeval import connect
-autoeval import review --search rubric
-autoeval import run --all-new
-autoeval import list
-autoeval import insights --workspace <workspace-uuid>
-autoeval import show <plumloom-eval-uuid> --show-outputs
-```
-
-Imports create a Plumloom copy and never write back to OpenAI. See the
-[OpenAI import guide](docs/public/openai-import.md) for every command, exit code, safety limit,
-and local/staging verification commands. This import surface is CLI-only.
-
-Detail results use `--page` and `--size` (sent as backend `page_size`). Imported-run histories
-show the backend's run dates and result totals. Removal reports success only after the backend
-confirms `deleted: true`.
-
-Human detail output uses numbered runs and shows `unknown` for missing model names. Add
-`--json` for the full redacted record, including `raw_json`.
-Result rows come from the backend's nested `results.items` page. Omit `--run` for the newest
-run, or use the Plumloom run UUID from the run history, not an `eval_...` source evaluation ID.
-
-Insights use spaced sections and readiness markers. The human flaky-graders panel shows only
-backend-flagged entries; JSON retains the full insights envelope and grader evaluation IDs.
-
-Interactive `import review`, `import run`, `import show`, and `import evals` display loading
-progress on stderr;
-`--json` stays machine-readable. Import runs show batch progress for IDs, text files, and
-all-new selections.
-Expanded detail output uses terminal-width input/expected/output columns with wrapped content.
-Ctrl+C cancels review without displaying a late response.
-
-## Use it from your coding agent
-
-**MCP server** — a local stdio server exposing the same action layer as the CLI. Credentials resolve from `AUTOEVAL_API_KEY`, then the OS credential store; it never prompts. → [MCP guide](docs/public/mcp.md) · [Codex & Claude Code](docs/public/integration-codex-and-claude-code.md)
-
-**Claude Code plugin**
+Install the Claude Code plugin from this repository.
 
 ```bash
 claude plugin marketplace add AlchemyInCode/plumloom-autoeval-oss
 claude plugin install plumloom-autoeval@plumloom
 ```
 
-**Gemini CLI extension** (skill-only for now: install and trigger supported, end-to-end execution not yet)
+## Your coding agent and your team work in the same workspace
 
-```bash
-gemini extensions install https://github.com/AlchemyInCode/plumloom-autoeval-oss
+Coding agents use Autoeval to iterate on prompts, run evaluations, and inspect results. Plumloom records the methodology, configurations, and results in one workspace. Engineering teams, product teams, and domain experts can review the same evidence, refine evaluation criteria, and make release decisions together.
+
+Configured evaluation submissions save new methodology and configuration versions. Ordinary reruns use the existing versions.
+
+Teams can share eligible native evaluations and workspaces with internal and external reviewers. View-only access does not require a paid seat. Editing requires the appropriate permissions and an available seat.
+
+![Coding agents and teammates contribute to versioned evaluations in a shared Plumloom workspace, with read-only access for viewers.](assets/plumloom-shared-workspace.png)
+
+## How Autoeval works
+
+The CLI and local MCP server submit evaluations to Plumloom's hosted EvalEngine, which runs and scores them. The CLI applies the release policy to the results and returns an exit code for CI.
+
+<p align="center">
+  <a href="assets/how-autoeval-works.png"><img src="assets/how-autoeval-works.png" alt="Eval files and a suite manifest feed Autoeval, which submits runs to hosted EvalEngine and uses the scored results for a CI release gate." width="100%" /></a>
+</p>
+
+### File-driven evaluation
+
+Save this example as `freezing-point.autoeval.json`. It configures five trials for one scenario. Replace the sample judge name and both model UUIDs with two distinct enabled models from `autoeval models`.
+
+<details>
+<summary>Five-trial scenario JSON</summary>
+
+```json
+{
+  "methodology": {
+    "judgeModel": "Example judge",
+    "judgeModelId": "11111111-1111-4111-8111-111111111111",
+    "runsPerScenario": 5,
+    "evaluatorInstructions": "Score the factual accuracy of the answer."
+  },
+  "configuration": {
+    "contextName": "Freezing point",
+    "primaryModelId": "22222222-2222-4222-8222-222222222222",
+    "promptText": "Answer the question in one sentence.",
+    "scenarios": [
+      {
+        "id": "freezing-point",
+        "name": "Freezing point of water",
+        "prompt": "At standard atmospheric pressure, at what temperature does pure water freeze?",
+        "expected": "Pure water freezes at 0 degrees Celsius."
+      }
+    ],
+    "selectedMetrics": ["factuality"]
+  }
+}
 ```
 
-→ [Agent skill guide](docs/public/integration-agent-skill.md) · [Security and permissions](docs/public/agent-skill-security.md)
+</details>
 
-<!-- Kiro's power registry asks for a privacy policy link and a support contact in the README. -->
+Set `WORKSPACE_ID` to an ID from `autoeval workspace list`, then validate and run the file.
 
-## Free Autoeval Pilot
+```bash
+autoeval eval validate --input freezing-point.autoeval.json
+autoeval eval create-from --workspace "$WORKSPACE_ID" --input freezing-point.autoeval.json --run
+```
 
-> [!TIP]
-> **Limited to ten teams.** Complimentary hands-on onboarding, evaluation support, and model access. Applications are considered in the order received.
-> **[Sign up for the Free Pilot →](https://plumloom.ai/free-pilot)**
+Set `EVALUATION_ID` and `RUN_ID` to the values printed by `create-from`, then retrieve the scores.
+
+```bash
+autoeval results "$EVALUATION_ID" "$RUN_ID"
+```
+
+[Write your own evaluation](docs/public/examples/write-and-run-your-own-eval.md).
+
+## CI release gating
+
+Commit the evaluation file and an `autoeval.suite.yaml` manifest alongside it. Replace the sample workspace ID with yours.
+
+```yaml
+workspace: ffffffff-ffff-4fff-8fff-ffffffffffff
+gate:
+  minOverall: 4.0
+evals:
+  - ./freezing-point.autoeval.json
+```
+
+```bash
+autoeval doctor --manifest autoeval.suite.yaml
+autoeval suite gate --manifest autoeval.suite.yaml
+```
+
+For scenarios with multiple trials, the suite gate compares the 95% confidence interval with each configured threshold. A check passes when the lower bound meets the threshold, fails when the upper bound is below it, and is `INCONCLUSIVE` when the interval crosses the threshold. An unmet consistency target can also make an otherwise passing evaluation `INCONCLUSIVE`. Conversation and agent-trace gates use per-metric thresholds.
+
+| Suite verdict after evaluation | Exit code |
+| ------------------------------ | :-------: |
+| `PASS`                         |    `0`    |
+| `FAIL`                         |    `1`    |
+| `INCONCLUSIVE`                 |    `1`    |
+| `ERROR`                        |    `5`    |
+
+### Autoeval Reliability Report
+
+The [example GitHub Actions workflow](.github/workflows/autoeval-suite-gate.yml.example) can post an Autoeval Reliability Report on same-repository pull requests. See the [CI setup guide](docs/public/examples/gate-a-release-in-ci.md).
+
+![Example Autoeval Reliability Report showing two passing evaluations, one failing agent trace, and confidence intervals for the scenario.](assets/autoeval-reliability-report-example.png)
+
+_Example report generated from test fixtures._
+
+### Change-Aware CI Gating
+
+A statistical `PASS` comes from evaluated results. In v0.1.8, an optional `preExecution` policy makes a rule-based decision before the suite runs.
+
+- `ALLOW` exits `0` without running the suite when every changed path is allowed and trusted, unexpired evidence from an earlier `PASS` matches the suite configuration.
+- `BLOCK` stops the gate before evaluations run if protected settings changed or the approved manifest or evaluation inputs cannot be verified.
+- `EVALUATE` runs the suite and returns a suite verdict, including when prior evidence is missing, expired, or mismatched.
+
+[Configure change-aware gating](docs/public/release-gating.md#change-aware-gating-skip-evaluations-a-change-cannot-affect) or start with the [example workflow](.github/workflows/autoeval-change-aware-gate.yml.example).
 
 ## Documentation
 
-| Get started                                       | Integrate                                                               | Operate                                         |
-| ------------------------------------------------- | ----------------------------------------------------------------------- | ----------------------------------------------- |
-| [Docs home](docs/public/docs-home.md)             | [MCP server](docs/public/mcp.md)                                        | [Release gating](docs/public/release-gating.md) |
-| [Quickstart](docs/public/quickstart.md)           | [Codex & Claude Code](docs/public/integration-codex-and-claude-code.md) | [Troubleshooting](TROUBLESHOOTING.md)           |
-| [Command guide](docs/public/commands.md)          | [Agent skill](docs/public/integration-agent-skill.md)                   | [Security policy](SECURITY.md)                  |
-| [Developer guide](docs/public/developer-guide.md) | [Agent skill security](docs/public/agent-skill-security.md)             | [Contributing](CONTRIBUTING.md)                 |
-| [CLI reference](docs/public/cli-reference.md)     | [DeepSeek Harness](docs/public/integration-deepseek-harness.md)         |                                                 |
+- [Docs home](docs/public/docs-home.md), [command guide](docs/public/commands.md), and [CLI reference](docs/public/cli-reference.md)
+- [Example evaluations](examples/evals/), [release gating reference](docs/public/release-gating.md), and [troubleshooting](TROUBLESHOOTING.md)
+- [Contributing](CONTRIBUTING.md), [security policy](SECURITY.md), and [Apache-2.0 license](LICENSE)
 
 ## Support
 
-- Privacy policy: [Plumloom Privacy Policy](https://plumloom.ai/privacy-policy)
-- Support: [support@plumloom.ai](mailto:support@plumloom.ai)
-
----
-
-<p align="center">
-  <img src="assets/pmark.png" alt="Plumloom" width="32" />&nbsp;&nbsp;<sub><code>&gt;_ PLUMLOOM</code> &middot; Reliability for probabilistic software &middot; Apache-2.0</sub>
-</p>
+- [Plumloom privacy policy](https://plumloom.ai/privacy-policy)
+- [support@plumloom.ai](mailto:support@plumloom.ai)

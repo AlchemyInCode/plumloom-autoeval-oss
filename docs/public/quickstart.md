@@ -12,7 +12,8 @@ Allow about fifteen minutes. You need a Plumloom CLI key.
 - **An AI provider connected in Plumloom.** Autoeval runs evaluations through the models your
   Plumloom account can reach, so connect a provider first under **Settings → AI Providers & Models**
   ([app.plumloom.ai/ai-providers](https://app.plumloom.ai/ai-providers)). Plumloom currently supports
-  OpenAI and Together.ai keys. Without one, `autoeval models` returns nothing.
+  API keys from OpenAI, Anthropic, and Together.ai. Without a connected provider, `autoeval models`
+  returns nothing.
 - **A Plumloom CLI key.** Create one under **Settings → API Keys**
   ([app.plumloom.ai/api-keys](https://app.plumloom.ai/api-keys)). It starts with `pl_sk_`.
 - **pnpm 11, only if you build from source.** Install it with `npm install --global pnpm@11`.
