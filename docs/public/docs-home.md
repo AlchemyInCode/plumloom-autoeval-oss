@@ -49,6 +49,7 @@ Autoeval is for teams shipping LLM-powered features who want automated, version-
 - **[Quickstart](./quickstart.md)** — install, configure, write an evaluation file, run it, read the result, and gate a release on it.
 - **[Command guide](./commands.md)** — every command in task order.
 - **[CLI reference](./cli-reference.md)** — exact options, human and JSON output, and exit codes per command.
+- **[Using Autoeval with Lovable](./integration-lovable.md)**. Prepare evaluations from a Lovable application and use the results to guide releases.
 
 ## Deeper topics
 
