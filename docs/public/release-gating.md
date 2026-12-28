@@ -676,11 +676,11 @@ By default `suite gate` evaluates on every run, so a README fix costs as many to
 change. A suite can opt in to a pre-execution step that runs before any API key is read and decides
 whether this change needs fresh evaluations:
 
-| Decision   | When                                                                                                                                                                                | What happens                                         | Exit                        |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | --------------------------- |
-| `ALLOW`    | every changed path is allowed, and an earlier statistical `PASS` still covers this configuration                                                                                    | nothing is submitted; no key and no network are used | `0`                         |
-| `EVALUATE` | anything else may affect behavior, or the evidence is missing, expired, or does not match                                                                                           | the suite runs and the statistical gate decides      | unchanged: `0`, `1`, or `5` |
-| `BLOCK`    | the approved manifest or eval files cannot be verified, a protected field or the evaluation methodology differs, or the eval inputs are not the committed files inside the checkout | nothing is submitted                                 | `1`, `PRE_EXECUTION_BLOCK`  |
+| Decision   | When                                                                                                                                                                                                                                              | What happens                                         | Exit                        |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | --------------------------- |
+| `ALLOW`    | every changed path is allowed, and an earlier statistical `PASS` still covers this configuration                                                                                                                                                  | nothing is submitted; no key and no network are used | `0`                         |
+| `EVALUATE` | anything else may affect behavior, or the evidence is missing, expired, or does not match                                                                                                                                                         | the suite runs and the statistical gate decides      | unchanged: `0`, `1`, or `5` |
+| `BLOCK`    | the approved manifest, eval files, or files they reference cannot be verified, a protected field differs (the evaluation methodology and test data of each eval included), or the eval inputs are not committed regular files inside the checkout | nothing is submitted                                 | `1`, `PRE_EXECUTION_BLOCK`  |
 
 An invalid manifest or eval file is a `BLOCK` too; it keeps its existing error and exits `2`, before
 anything runs. `ALLOW` is a rule-based decision: human and JSON output label it as such, never as a
@@ -726,7 +726,9 @@ dependency or lockfile included, always evaluates.
 
 Even inside an allowed path, these changes run the suite:
 
-- an eval file, or an `artifactFile` or `referenceDocumentFiles` entry it names;
+- an eval file, or an `artifactFile` or `referenceDocumentFiles` entry it names, unless the change
+  is to its evaluation methodology or test data, which gives `BLOCK`
+  ([Changing a protected field](#5-changing-a-protected-field));
 - a symbolic link that changes, or a changed path that a symbolic link leads to;
 - a submodule, file-type, or otherwise unclassifiable change;
 - a rename out of an allowed directory, because both sides of a rename are checked.
@@ -745,9 +747,9 @@ pre-execution policy, the content of every eval file and file it references, and
 - The file must not exist yet; an existing path stops the command with `EVIDENCE_OUTPUT_EXISTS`
   before anything is evaluated.
 - Nothing is recorded from an unclean checkout, when the checkout changes while the evaluations run,
-  or when an eval reads a file whose content differs from what the record describes, even if the
-  file is changed back before the run ends. The reason is in the output, and the release decision is
-  not affected.
+  or when what an eval sent differs from what the record describes. The evals send the bytes the
+  pre-execution check verified, never a file as it is later on disk. The reason is in the output, and
+  the release decision is not affected.
 - `--prior-evidence <file>` offers a record for reuse. A record that is missing, unreadable, over
   1 MiB, malformed, of another version, dated in the future, expired, or recorded for another
   repository, workspace, suite, or configuration leads to `EVALUATE`. Reusing a record never changes
@@ -759,12 +761,18 @@ The record proves nothing about where it came from, so your CI has to. Two input
 outside the checkout being gated:
 
 - `--trusted-manifest <file>`: the approved version of the manifest, from the protected branch,
-  stored with the approved eval files at the paths it lists, relative to it. Its workspace, suite
-  membership, gate policies, and pre-execution policy must match the candidate manifest, and each
-  eval's [evaluation methodology](#5-changing-a-protected-field) must match its approved copy.
-  Otherwise the decision is `BLOCK`, also when the candidate removes the policy. An approved eval
-  file that is missing, invalid, or inside the checkout gives `BLOCK` with
-  `TRUSTED_EVAL_UNAVAILABLE`.
+  stored with the approved eval files at the paths it lists, relative to it, and with the files those
+  reference at the same relative paths, as an export of the approved commit holds them. Its
+  workspace, suite membership, gate policies, and pre-execution policy must match the candidate
+  manifest, and each eval's [evaluation methodology and test data](#5-changing-a-protected-field)
+  must match its approved copy. Otherwise the decision is `BLOCK`, also when the candidate removes
+  the policy. An approved eval file, or a file it references, that is missing, invalid, or inside the
+  checkout gives `BLOCK` with `TRUSTED_EVAL_UNAVAILABLE`. When the trusted manifest sits at the
+  manifest's own path in an export of the approved commit, as in the sample workflow, an absolute path
+  that an approved eval names inside the checkout is read from the same place in the export; with any
+  other layout, reference files by paths relative to the eval file. The trusted manifest, the
+  approved files, and the evidence file are read only as regular files, never through a link to a
+  network path.
 - `--prior-evidence <file>`: an artifact from a CI run on the protected branch, never from a pull
   request run, because a pull request can change the workflow that produces it. Check that the
   record's `commit` is the commit that run was for: the CLI accepts any ancestor of the checked-out
@@ -776,11 +784,19 @@ Every eval file and every file it names must be inside that checkout, committed 
 The CLI verifies the eval files before reading their references, then verifies the files they name
 before validation. Files outside the checkout, uncommitted files or edits, and files under `.git`
 give `BLOCK`, including when reached through a symbolic link. Links are followed one segment at a
-time, so a link to a Windows network path is refused without connecting to it. If Git cannot verify
-which inputs are committed, the decision is `BLOCK` with reason `GIT_UNAVAILABLE`. An eval file, or a
-file it names, that cannot be read during this check but that validation reads right after has
-changed in between, and gives `BLOCK` with `INPUT_CHANGED_DURING_CHECK`. Once the inputs are
-verified, missing evidence or uncertainty about what changed still gives `EVALUATE`.
+time, so a link to a Windows network path is refused without connecting to it, and `..` is applied
+as the system opening the path applies it: on Linux and macOS to the directory the walk has reached,
+after any link before it, and on Windows as text, before any link is followed. Each file is opened
+where the walk ended and read through that handle only when it is the regular file the walk found
+there: a directory, FIFO, or device gives `BLOCK` with `INPUT_NOT_COMMITTED`, and a file replaced in
+between gives `BLOCK` with `INPUT_CHANGED_DURING_CHECK`. If Git cannot verify which inputs are
+committed, the decision is `BLOCK` with reason `GIT_UNAVAILABLE`.
+
+Each input is read once. Validation, the comparison with the approved copies, and the evaluations an
+`EVALUATE` decision starts all use the bytes that were verified, so what is sent is what was checked.
+A file that could not be read during the check is not read later either: validation reports it with
+its existing error. Once the inputs are verified, missing evidence or uncertainty about what changed
+still gives `EVALUATE`.
 
 [`.github/workflows/autoeval-change-aware-gate.yml.example`](../../.github/workflows/autoeval-change-aware-gate.yml.example)
 does both for GitHub Actions, in three jobs:
@@ -844,10 +860,10 @@ autoeval suite gate --manifest evals/autoeval.suite.yaml --trusted-manifest /tmp
 ### 5. Changing a protected field
 
 A pull request that changes the workspace, a threshold, the set of evals, `preExecution`, or the
-evaluation methodology of an eval is blocked by design, so that the run it starts cannot approve a
-change to its own gate. Land it through the reviewed route your branch protection defines for such
-changes. The next run on the protected branch uses the merged files as the baseline, evaluates the
-suite, and records new evidence.
+evaluation methodology or test data of an eval is blocked by design, so that the run it starts
+cannot approve a change to its own gate or to what it is tested on. Land it through the reviewed
+route your branch protection defines for such changes. The next run on the protected branch uses
+the merged files as the baseline, evaluates the suite, and records new evidence.
 
 The evaluation methodology of an eval is how it is judged: its `methodology` block (judge model and
 judge model ID, evaluator instructions, runs per scenario, user system, and change log), which
@@ -858,11 +874,19 @@ scenario, and an eval without `contextType` is a scenario eval. A `--workspace` 
 `--judge-model-id` given to both runs replaces the manifest's workspace or the judge model ID before
 they are compared.
 
-Everything else is what gets judged, and a change to it gives `EVALUATE`: the application, and in an
-eval file the artifact, its scenarios, `expected`, and reference documents. The gate fixes how
-results are scored, not this test data, so review it like code, and keep every file an eval
-references under `CODEOWNERS`: for conversation and agent trace evals, the artifact is the
-transcript that is scored.
+The test data of an eval is what it is tested on: the scenarios of a scenario eval as written,
+order included, with the expected answer each one carries, whether they are in `artifact`, in the
+file `artifactFile` names, or in the configuration of an eval without `contextType`; the
+`configuration.expected` of a conversation or agent trace eval, which the run sends with it (a
+scenario eval sends none); and the reference documents the run sends, written in the eval file or
+read from `referenceDocumentFiles`, compared as text with CRLF line endings read as LF. Scenarios
+are compared as written, so a reordered field or a change to a later group of a nested scenario list
+is a change too.
+
+Everything else is what gets judged, and a change to it gives `EVALUATE`: the application, including
+the prompt text, model IDs, and temperature in a scenario eval, and for conversation and agent trace
+evals the artifact, the newly captured conversation or trace that is scored. Keep every file an eval
+references under `CODEOWNERS`, since a pull request can still change what is scored.
 
 ### 6. Output
 
@@ -901,14 +925,18 @@ reported in the same form as `ALLOW`, with `decisionSource` `RULE_BASED` and no 
 - **Eval inputs must be checked out as committed.** Git may convert their line endings to CRLF; a
   smudge filter such as Git LFS, `ident`, `working-tree-encoding`, or mixed line endings that Git
   converts give `BLOCK`.
-- **Inputs are checked when the gate starts.** A process that writes to the checkout while the gate
-  runs can still change a file between the check and the upload. Nothing does in the sample workflow,
-  and evidence is never written when a file read during the run differs from the check.
+- **Path checks assume nothing rewrites the checkout while the gate checks it.** Each input is read
+  once, through a handle opened on the file the walk reached, and only those bytes are sent, so a
+  file changed later is not sent. Node.js cannot open a file relative to a directory it has already
+  checked, though, so a process that keeps swapping directories or links while the gate walks a path
+  can still race the walk. Do not run code from the pull request in the job that runs the gate; the
+  sample workflow does not.
 - **The protection needs this CLI version or later.** The sample workflow checks the version it
   installs; another CI setup has to install a recent enough CLI itself.
 - **On Windows, a link whose target applies `..` after another link cannot be resolved.** Windows
   may apply `..` to the target as text, where Linux and macOS apply it after following the link, so
-  such a link gives `EVALUATE`, or `BLOCK` for an eval input.
+  such a link gives `EVALUATE`, or `BLOCK` for an eval input. In a path itself, Windows always applies
+  `..` as text, and so does the CLI.
 - **Evidence follows file content.** A checkout that converts line endings does not match evidence
   recorded without the conversion, and evaluates.
 - **Pull request runs do not produce evidence**, so within one pull request every push after a

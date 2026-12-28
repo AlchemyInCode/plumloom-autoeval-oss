@@ -539,8 +539,9 @@ When the manifest has a `preExecution` policy, a pre-execution step decides `ALL
 `BLOCK` before any API key is read; see [change-aware gating](./release-gating.md#change-aware-gating-skip-evaluations-a-change-cannot-affect):
 
 - `--trusted-manifest <file>`: the approved manifest, stored outside the checkout with the approved
-  eval files at the paths it lists. Required once a policy is set; a missing, invalid, or different
-  baseline, a missing approved eval file, or a change to how an eval is judged is `BLOCK`.
+  eval files at the paths it lists and the files they reference. Required once a policy is set; a
+  missing, invalid, or different baseline, a missing approved eval file or referenced file, or a
+  change to how an eval is judged or to its test data is `BLOCK`.
 - `--prior-evidence <file>`: evidence of an earlier `PASS` from a trusted CI run, stored outside the
   checkout. Without usable evidence the suite is evaluated.
 - `--evidence-out <file>`: write evidence for later runs after a fresh statistical `PASS`. The file

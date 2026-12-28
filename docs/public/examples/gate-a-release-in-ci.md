@@ -360,7 +360,8 @@ evidence recorded before. A pull request then gets one of three decisions:
   check passes.
 - `EVALUATE`: anything else. The suite runs as in step 3.
 - `BLOCK`: the pull request changes the workspace, the thresholds, the eval list, the policy itself,
-  or how an eval is judged: its `methodology` block, selected metrics, or context type.
+  how an eval is judged (its `methodology` block, selected metrics, or context type), or what it is
+  tested on (its scenarios, expected answers, or reference documents).
 
 The workflow decides in a job that has no API key, and only an `EVALUATE` runs a second job that
 reads the key from a GitHub environment, so the key moves out of your repository secrets into the

@@ -21,16 +21,18 @@
 # The approved commit is the commit of main a pull request was merged into, or
 # the pushed commit itself on main. Both jobs that run the CLI export its files
 # outside the checkout: the manifest there is the trusted manifest, and the
-# eval files it lists hold the approved evaluation methodology (judge model,
-# evaluator instructions, runs per scenario, selected metrics, context type),
-# which a pull request cannot change without a BLOCK.
+# eval files it lists, with the files they reference, hold the approved
+# evaluation methodology (judge model, evaluator instructions, runs per
+# scenario, selected metrics, context type) and test data (scenarios, expected
+# answers, reference documents), which a pull request cannot change without a
+# BLOCK.
 #
 # The CLI is installed with `npm ci` from .github/autoeval/package-lock.json as
 # committed in the approved commit, so the CLI and each of its dependencies
 # are the versions that file records, checked against its integrity hashes,
 # and nothing in a pull request can change what is installed. Create the
 # directory once, with a CLI version that compares the evaluation methodology
-# (0.1.9 or later; both jobs check this):
+# and test data (0.1.9 or later; both jobs check this):
 #   mkdir -p .github/autoeval && cd .github/autoeval
 #   echo '{ "private": true }' > package.json
 #   npm install --package-lock-only --save-exact --ignore-scripts @plumloom/cli@0.1.9
@@ -82,8 +84,9 @@
 # The decision is only as trustworthy as this file, the manifest, and the way
 # they reach main. Add .github/, evals/, and every file an eval references to
 # CODEOWNERS and require code owner review on main: the gate fixes how evals
-# are judged, while scenarios, expected answers, and reference documents remain
-# reviewable test data. Never add .github/ to allowPaths.
+# are judged and what they are tested on, while the application and the
+# conversations and traces captured from it stay reviewable. Never add
+# .github/ to allowPaths.
 #
 # The evidence artifact contains the workspace, evaluation, and run IDs. On a
 # public repository, anyone signed in to GitHub can download it.
@@ -172,7 +175,8 @@ jobs:
           fi
           echo "commit=$(git rev-parse "$approved")" >> "$GITHUB_OUTPUT"
           # Its files, outside the checkout: the manifest, the eval files it
-          # lists, and the lockfile the CLI is installed from.
+          # lists and the files they reference, and the lockfile the CLI is
+          # installed from.
           # export-ignore or export-subst in main's .gitattributes would leave files
           # out or rewrite them; info/attributes overrides the archived tree's.
           attributes=$(git rev-parse --git-path info/attributes)
@@ -204,8 +208,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Older versions do not compare the evaluation methodology or the
-          # committed bytes of eval inputs, and would not say so.
+          # Older versions do not compare the evaluation methodology, the test
+          # data, or the committed bytes of eval inputs, and would not say so.
           minimum=0.1.9
           version=$(node -p "require(process.argv[1]).version" "$RUNNER_TEMP/autoeval-cli/node_modules/@plumloom/cli/package.json")
           if [[ "$(printf '%s\n' "$minimum" "$version" | sort -V | head -n 1)" != "$minimum" ]]; then
@@ -375,7 +379,8 @@ jobs:
           fi
           echo "commit=$(git rev-parse "$approved")" >> "$GITHUB_OUTPUT"
           # Its files, outside the checkout: the manifest, the eval files it
-          # lists, and the lockfile the CLI is installed from.
+          # lists and the files they reference, and the lockfile the CLI is
+          # installed from.
           # export-ignore or export-subst in main's .gitattributes would leave files
           # out or rewrite them; info/attributes overrides the archived tree's.
           attributes=$(git rev-parse --git-path info/attributes)
@@ -407,8 +412,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Older versions do not compare the evaluation methodology or the
-          # committed bytes of eval inputs, and would not say so.
+          # Older versions do not compare the evaluation methodology, the test
+          # data, or the committed bytes of eval inputs, and would not say so.
           minimum=0.1.9
           version=$(node -p "require(process.argv[1]).version" "$RUNNER_TEMP/autoeval-cli/node_modules/@plumloom/cli/package.json")
           if [[ "$(printf '%s\n' "$minimum" "$version" | sort -V | head -n 1)" != "$minimum" ]]; then

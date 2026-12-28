@@ -24,20 +24,23 @@ has one, `suite gate` runs a pre-execution step before it resolves a credential,
   gate runs unchanged and its result keeps its existing keys.
 - `BLOCK` (`gate_failed`, `PRE_EXECUTION_BLOCK`, exit `1`) when the approved manifest is missing,
   unusable, inside the checkout, or differs in workspace, suite membership, gate policies, or the
-  pre-execution policy; when an eval's evaluation methodology differs from the approved copy of the
-  eval file that sits beside the approved manifest, or that copy is missing; when the checkout's
-  root cannot be found, so that the approved manifest cannot be shown to be outside it; or when an
-  eval file or a file it references cannot be verified as a regular file committed in `HEAD` inside
-  the checkout, holding the committed bytes. Git verifies each file before the CLI reads it, and a
-  file that the check could not read but validation could has changed in between and is a `BLOCK`.
+  pre-execution policy; when an eval's evaluation methodology or test data differs from the
+  approved copy of the eval file that sits beside the approved manifest, or that copy or a file it
+  references is missing; when the checkout's root cannot be found, so that the approved manifest
+  cannot be shown to be outside it; or when an eval file or a file it references cannot be verified
+  as a regular file committed in `HEAD` inside the checkout, holding the committed bytes, and as the
+  file its path led to when it is opened. Git verifies each file before the CLI reads it. Each file
+  is read once, and validation, the comparison, and the evaluations use those bytes.
   An invalid manifest or eval file is also a `BLOCK`, with its existing error and exit `2`.
 
 The evaluation methodology is how an eval is judged: its `methodology` block, which Autoeval stores
 as the methodology version, its selected metrics as written, and its context type, which decides
-which thresholds apply. Everything else in an eval file is what gets judged, so changing it
-evaluates rather than blocks: a pull request may change the application and what is expected of it,
-but not how the result is scored. The test data itself (scenarios, expected answers, reference
-documents) stays reviewable like code, not fixed by the gate.
+which thresholds apply. The test data is what an eval is tested on: its scenarios with the expected
+answer each carries, the `configuration.expected` that a conversation or agent trace eval sends, and
+its reference documents. The approved baseline fixes both. Everything else in an eval file is what
+gets judged, so changing it evaluates rather than blocks: a pull request may change the
+application, and capture a new conversation or agent trace from it, but not what it is tested on
+or how the result is scored.
 
 `--decision-only` reports the decision and stops before any credential, network access, or
 evaluation, so CI can decide in a job that holds no secret.
@@ -89,8 +92,9 @@ the inputs are verified, Git failures during evidence or change checks give `EVA
 - A change to the gate itself, the evaluation methodology included, is blocked in its own pull
   request and has to land through the reviewed route the repository defines. Its effect is evaluated
   on the protected branch.
-- CI has to supply the approved eval files with the approved manifest. A setup that copies only the
-  manifest gets `TRUSTED_EVAL_UNAVAILABLE` until it is updated.
+- CI has to supply the approved eval files, and the files they reference, with the approved
+  manifest. A setup that copies only the manifest gets `TRUSTED_EVAL_UNAVAILABLE` until it is
+  updated.
 - Changes to a quality standard or to a model behind the same ID stay invisible for up to
   `evidenceMaxAgeHours`.
 - The evidence artifact contains workspace, evaluation, and run IDs. Public repositories expose
