@@ -23,11 +23,21 @@ has one, `suite gate` runs a pre-execution step before it resolves a credential,
 - `EVALUATE` when a change may affect behavior or anything is uncertain. The existing statistical
   gate runs unchanged and its result keeps its existing keys.
 - `BLOCK` (`gate_failed`, `PRE_EXECUTION_BLOCK`, exit `1`) when the approved manifest is missing,
-  unusable, inside the checkout, or differs in suite membership, gate policies, or the pre-execution
-  policy; when the checkout's root cannot be found, so that the approved manifest cannot be shown to
-  be outside it; or when an eval file or a file it references cannot be verified as a regular file
-  committed in `HEAD` inside the checkout. Git verifies each file before the CLI reads it.
+  unusable, inside the checkout, or differs in workspace, suite membership, gate policies, or the
+  pre-execution policy; when an eval's evaluation methodology differs from the approved copy of the
+  eval file that sits beside the approved manifest, or that copy is missing; when the checkout's
+  root cannot be found, so that the approved manifest cannot be shown to be outside it; or when an
+  eval file or a file it references cannot be verified as a regular file committed in `HEAD` inside
+  the checkout, holding the committed bytes. Git verifies each file before the CLI reads it, and a
+  file that the check could not read but validation could has changed in between and is a `BLOCK`.
   An invalid manifest or eval file is also a `BLOCK`, with its existing error and exit `2`.
+
+The evaluation methodology is how an eval is judged: its `methodology` block, which Autoeval stores
+as the methodology version, its selected metrics as written, and its context type, which decides
+which thresholds apply. Everything else in an eval file is what gets judged, so changing it
+evaluates rather than blocks: a pull request may change the application and what is expected of it,
+but not how the result is scored. The test data itself (scenarios, expected answers, reference
+documents) stays reviewable like code, not fixed by the gate.
 
 `--decision-only` reports the decision and stops before any credential, network access, or
 evaluation, so CI can decide in a job that holds no secret.
@@ -51,7 +61,11 @@ available to whoever wrote it. The sample workflow therefore decides in a job wi
 read-only token, and reads the key only in a separate job that runs for `EVALUATE`, from a GitHub
 environment: one, with its own key, that only the protected branch may use for its runs, and one for
 pull requests whose required reviewers, where the plan offers them, approve each evaluation first.
-Its last job always runs and reports the verdict. To require the gate for merges, a GitHub ruleset
+Its last job always runs and reports the verdict. It runs only for pushes to the protected branch
+and pull requests into it, and fails for any other event, so that an event such as
+`pull_request_target`, which checks out the protected branch, is never gated as that branch. Both
+jobs that run the CLI install it with `npm ci` from a lockfile in the approved commit, and every
+action is pinned to a commit. To require the gate for merges, a GitHub ruleset
 requires the workflow from a protected source branch. A job name alone does not identify that
 workflow. Repositories without required workflows can require a check from a trusted GitHub App.
 An eval may read only files committed in the checked-out commit, because other files on the runner
@@ -72,8 +86,11 @@ the inputs are verified, Git failures during evidence or change checks give `EVA
   unavailable.
 - An error in classification could only skip evaluations when every changed path is explicitly
   allowed; every other uncertainty evaluates.
-- A change to the gate itself is blocked in its own pull request and has to land through the reviewed
-  route the repository defines. Its effect is evaluated on the protected branch.
+- A change to the gate itself, the evaluation methodology included, is blocked in its own pull
+  request and has to land through the reviewed route the repository defines. Its effect is evaluated
+  on the protected branch.
+- CI has to supply the approved eval files with the approved manifest. A setup that copies only the
+  manifest gets `TRUSTED_EVAL_UNAVAILABLE` until it is updated.
 - Changes to a quality standard or to a model behind the same ID stay invisible for up to
   `evidenceMaxAgeHours`.
 - The evidence artifact contains workspace, evaluation, and run IDs. Public repositories expose

@@ -359,7 +359,8 @@ evidence recorded before. A pull request then gets one of three decisions:
 - `ALLOW`: only allowed paths changed and the evidence still applies. Nothing is submitted, and the
   check passes.
 - `EVALUATE`: anything else. The suite runs as in step 3.
-- `BLOCK`: the pull request changes the thresholds, the eval list, or the policy itself.
+- `BLOCK`: the pull request changes the workspace, the thresholds, the eval list, the policy itself,
+  or how an eval is judged: its `methodology` block, selected metrics, or context type.
 
 The workflow decides in a job that has no API key, and only an `EVALUATE` runs a second job that
 reads the key from a GitHub environment, so the key moves out of your repository secrets into the
@@ -367,10 +368,12 @@ environments `autoeval-main` and `autoeval-pull-request`, each with its own key.
 top of the workflow list the settings and the plans that offer them. To require the gate for merges,
 select the workflow from a protected source branch in a GitHub ruleset, as described in
 [Trusted baseline and evidence](../release-gating.md#4-trusted-baseline-and-evidence). A pull request
-from a fork that needs evaluations fails the gate with a message. The workflow reads
-the approved manifest and the evidence only from `main`, so protect `main`, `.github/`, and the
-manifest with branch protection and `CODEOWNERS`. A local `suite gate` then also needs
-`--trusted-manifest`. The
+from a fork that needs evaluations fails the gate with a message. The workflow reads the approved
+manifest, the eval files, the CLI lockfile, and the evidence only from `main`, so protect `main`,
+`.github/`, `evals/`, and every file an eval references with branch protection and `CODEOWNERS`. Before the first run, commit
+`.github/autoeval/package-lock.json` as the comments at the top of the workflow describe: both jobs
+install the CLI from it with `npm ci`. The workflow runs for pushes to `main` and pull requests into
+`main` only. A local `suite gate` then also needs `--trusted-manifest`. The
 [change-aware gating reference](../release-gating.md#change-aware-gating-skip-evaluations-a-change-cannot-affect)
 covers path patterns, what always evaluates, how to land a change to a protected field, and limits
 such as changes to a quality standard that the CLI cannot see.

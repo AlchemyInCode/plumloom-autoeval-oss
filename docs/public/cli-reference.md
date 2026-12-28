@@ -538,8 +538,9 @@ execution and result-plane errors.
 When the manifest has a `preExecution` policy, a pre-execution step decides `ALLOW`, `EVALUATE`, or
 `BLOCK` before any API key is read; see [change-aware gating](./release-gating.md#change-aware-gating-skip-evaluations-a-change-cannot-affect):
 
-- `--trusted-manifest <file>`: the approved manifest, stored outside the checkout. Required once a
-  policy is set; a missing, invalid, or different baseline is `BLOCK`.
+- `--trusted-manifest <file>`: the approved manifest, stored outside the checkout with the approved
+  eval files at the paths it lists. Required once a policy is set; a missing, invalid, or different
+  baseline, a missing approved eval file, or a change to how an eval is judged is `BLOCK`.
 - `--prior-evidence <file>`: evidence of an earlier `PASS` from a trusted CI run, stored outside the
   checkout. Without usable evidence the suite is evaluated.
 - `--evidence-out <file>`: write evidence for later runs after a fresh statistical `PASS`. The file
@@ -568,7 +569,7 @@ option, and for an invalid eval file when a `preExecution` policy is set; `5` fo
 ```bash
 autoeval suite run  --manifest autoeval.suite.yaml --concurrency 3 --stagger-ms 250
 autoeval suite gate --manifest autoeval.suite.yaml --json
-autoeval suite gate --manifest autoeval.suite.yaml --trusted-manifest /tmp/trusted.suite.yaml --prior-evidence /tmp/evidence.json
+autoeval suite gate --manifest autoeval.suite.yaml --trusted-manifest /tmp/approved/autoeval.suite.yaml --prior-evidence /tmp/evidence.json
 ```
 
 Full reference: [suite execution and release gating](./release-gating.md).

@@ -61,8 +61,13 @@ A suite with a `preExecution` policy also carries `preExecutionDecision`:
 - `BLOCK`: nothing was evaluated. Report `preExecution.reason`, and
   `preExecution.changedProtectedFields` when it is there. With `TRUSTED_MANIFEST_MISSING`, the suite
   needs the approved manifest, which CI passes with `--trusted-manifest`; ask the user where it comes
-  from. With `INPUT_OUTSIDE_CHECKOUT` or `INPUT_NOT_COMMITTED`, an eval names a file outside the
-  repository, one that is not committed, or one under `.git`; the gate stops before reading it. The
-  file has to be committed to the repository and named from there. A `BLOCK` with `GIT_UNAVAILABLE`
+  from. With `TRUSTED_EVAL_UNAVAILABLE`, CI did not put the approved eval files next to that
+  manifest. When `changedProtectedFields` includes `evaluation methodology`, the change alters how an
+  eval is judged (its `methodology` block, selected metrics, or context type), which has to land
+  on the protected branch first. With `INPUT_OUTSIDE_CHECKOUT` or `INPUT_NOT_COMMITTED`, an eval names a file outside
+  the repository, one that is not committed or has uncommitted edits, or one under `.git`; the gate
+  stops before reading it. The file has to be committed to the repository and named from there. With
+  `INPUT_CHANGED_DURING_CHECK`, a file changed while the gate was checking it. A `BLOCK` with
+  `GIT_UNAVAILABLE`
   means Git could not verify the eval inputs in `HEAD`. Check that CI can read the checked-out commit.
   Do not edit the manifest, the policy, or the evidence to get past a `BLOCK`.
