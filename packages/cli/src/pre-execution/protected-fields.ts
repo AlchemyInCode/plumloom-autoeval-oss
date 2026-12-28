@@ -21,8 +21,11 @@ import { normalizePreExecutionPolicy } from './policy.js';
  * is not a difference.
  *
  * The evaluation methodology of each eval file is compared by
- * `evaluationMethodology`; everything else in an eval file is what gets
- * evaluated, and a change to it leads to an evaluation, not a block.
+ * `evaluationMethodology`, and its test data (scenarios, expected answers,
+ * reference documents) by `evaluationTestData`. Everything else in an eval
+ * file is what gets evaluated: the application's prompt and models, and a
+ * captured conversation or agent trace. A change to it leads to an
+ * evaluation, not a block.
  *
  * Values are compared as the run would use them: a `--workspace` or
  * `--judge-model-id` given to both runs replaces what the files say, so a
@@ -34,7 +37,16 @@ export type ProtectedField =
   | 'gate policies'
   | 'pre-execution policy'
   | 'workspace'
-  | 'evaluation methodology';
+  | 'evaluation methodology'
+  | 'test scenarios'
+  | 'expected answers'
+  | 'reference documents';
+
+/** The protected fields each eval file holds, with the files it references. */
+export type EvalProtectedField = Extract<
+  ProtectedField,
+  'evaluation methodology' | 'test scenarios' | 'expected answers' | 'reference documents'
+>;
 
 function normalizeDeclaredPath(declared: string): string {
   return posix.normalize(declared);
@@ -50,7 +62,7 @@ export function declaredEvalKey(entry: SuiteManifestEntry): string {
   return normalizeDeclaredPath(entry.declaredFile ?? entry.file);
 }
 
-type ManifestField = Exclude<ProtectedField, 'evaluation methodology'>;
+type ManifestField = Exclude<ProtectedField, EvalProtectedField>;
 
 function protectedValues(
   manifest: SuiteManifest,
@@ -135,4 +147,67 @@ export function evaluationMethodology(
     changeLog: value.changeLog ?? '',
     selectedMetrics: metrics.data,
   });
+}
+
+/** `true` for an eval file whose context type is `scenario`, written out. */
+export function isScenarioEval(evalFile: unknown): boolean {
+  return objectOrUndefined(objectOrUndefined(evalFile)?.configuration)?.contextType === 'scenario';
+}
+
+/** The files an eval file references, as the run reads them, for `evaluationTestData`. */
+export type ReferencedTestData = {
+  /** The parsed `artifactFile` of a scenario eval, when it has one. */
+  artifact?: unknown;
+  /** One document per `referenceDocumentFiles` entry: the file name and its text. */
+  documents: readonly { filename: string; content: string }[];
+};
+
+export type EvalTestData = Readonly<
+  Record<Exclude<EvalProtectedField, 'evaluation methodology'>, string>
+>;
+
+/**
+ * The test data of an eval file, as comparable strings, or `undefined` when
+ * it has no configuration to read them from. Each value is compared as
+ * written, key order included, the way the run serializes it.
+ *
+ * - Test scenarios: a scenario eval's `scenarios`, as written, including the
+ *   expected answer each scenario carries: in `artifact`, written inline or
+ *   read from `artifactFile`, or in the configuration itself in the older
+ *   format without a context type.
+ * - Expected answers: `configuration.expected` of a conversation or agent
+ *   trace eval, which the run sends with it. A scenario eval sends none; its
+ *   expected answers are in its scenarios.
+ * - Reference documents: the list the run sends, the inline
+ *   `referenceDocuments` followed by one per `referenceDocumentFiles` entry,
+ *   whose text the caller reads with CRLF line endings as LF. Next to
+ *   `referenceDocumentFiles`, inline documents that are not a list are
+ *   dropped, as the run drops them.
+ *
+ * The application's prompt and models, the temperature, names, and the
+ * conversation or agent trace of the other context types are not test data.
+ */
+export function evaluationTestData(
+  evalFile: unknown,
+  referenced: ReferencedTestData,
+): EvalTestData | undefined {
+  const configuration = objectOrUndefined(objectOrUndefined(evalFile)?.configuration);
+  if (configuration === undefined) return undefined;
+  const contextType = configuration.contextType;
+  const scenarioEval = contextType === undefined || contextType === 'scenario';
+
+  let scenarios: unknown = null;
+  if (contextType === undefined) {
+    scenarios = configuration.scenarios ?? null;
+  } else if (contextType === 'scenario') {
+    scenarios = objectOrUndefined(configuration.artifact ?? referenced.artifact)?.scenarios ?? null;
+  }
+  const inline = Array.isArray(configuration.referenceDocuments)
+    ? (configuration.referenceDocuments as unknown[])
+    : [];
+  return {
+    'test scenarios': JSON.stringify(scenarios),
+    'expected answers': JSON.stringify(scenarioEval ? null : (configuration.expected ?? null)),
+    'reference documents': JSON.stringify([...inline, ...referenced.documents]),
+  };
 }

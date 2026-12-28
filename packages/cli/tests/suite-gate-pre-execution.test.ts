@@ -546,7 +546,7 @@ describe('suite gate evidence output', { timeout: 60_000 }, () => {
     expect(await fileExists(evidenceOutputFile)).toBe(false);
   });
 
-  it('is withheld when an eval input changes and changes back while the evaluations run', async () => {
+  it('sends the verified inputs, not a file edited while the evaluations run', async () => {
     const twoEvalSuite = GATED_SUITE.replace(
       '  - ./evals/support.autoeval.json\n',
       '  - ./evals/support.autoeval.json\n  - ./evals/second.autoeval.json\n',
@@ -565,8 +565,8 @@ describe('suite gate evidence output', { timeout: 60_000 }, () => {
     const backend: EvaluationBackend = createEvaluationBackend({
       score: 4.5,
       onStatusPolled: async () => {
-        // While the first eval runs, the second has not read its inputs yet:
-        // it reads the edited policy, which is put back before the run ends.
+        // While the first eval runs, the second has not been sent yet: the
+        // file on disk says 90 days, and is put back before the run ends.
         const edited = backend.submittedRuns() === 1;
         await repository.write(
           reference,
@@ -591,15 +591,17 @@ describe('suite gate evidence output', { timeout: 60_000 }, () => {
 
     expect(run.error).toBeUndefined();
     expect(backend.submittedRuns()).toBe(2);
+    const sent = backend.requests
+      .filter((request) => request.path.endsWith('/config-versions'))
+      .map((request) => JSON.stringify(request.body));
+    expect(sent).toHaveLength(2);
+    for (const body of sent) {
+      expect(body).toContain('Refunds take 30 days.');
+      expect(body).not.toContain('90 days');
+    }
+    // Both evals evaluated the committed bytes, and the checkout ends as it started.
     expect(await readFile(repository.path(reference), 'utf8')).toBe(original);
-    expect(run.result).toMatchObject({
-      suiteDecision: 'PASS',
-      evidenceOutput: {
-        written: false,
-        reason: 'an eval input changed while the evaluations were running',
-      },
-    });
-    expect(await fileExists(evidenceOutputFile)).toBe(false);
+    expect(run.result).toMatchObject({ suiteDecision: 'PASS', evidenceOutput: { written: true } });
   });
 
   it('never replaces a file that appears while the evaluations run', async () => {
@@ -1167,7 +1169,7 @@ describe('suite gate and the approved baseline', { timeout: 60_000 }, () => {
     expect(backend.requests).toEqual([]);
   });
 
-  it('still evaluates a change to what an eval judges', async () => {
+  it('blocks a change to an expected answer before any request', async () => {
     const suite = await evaluateMainBranch();
     const file = suite.repository.path('evals/support.autoeval.json');
     await writeFile(
@@ -1176,6 +1178,28 @@ describe('suite gate and the approved baseline', { timeout: 60_000 }, () => {
       'utf8',
     );
     suite.repository.commit('Expect the new refund window');
+    const backend = createEvaluationBackend({ score: 4.5 });
+
+    const run = await gateAfterChange(suite, backend);
+
+    expect(run.error).toMatchObject({ kind: 'gate_failed', code: 'PRE_EXECUTION_BLOCK' });
+    expect(run.result).toMatchObject({
+      preExecutionDecision: 'BLOCK',
+      preExecution: {
+        reasonCode: 'PROTECTED_FIELDS_CHANGED',
+        changedProtectedFields: ['expected answers'],
+      },
+    });
+    expect(backend.requests).toEqual([]);
+  });
+
+  it('still evaluates a newly captured conversation', async () => {
+    const suite = await evaluateMainBranch();
+    await suite.repository.write(
+      'evals/data/conversation.json',
+      `${JSON.stringify({ messages: [{ role: 'user', content: 'Can I return it?' }] })}\n`,
+    );
+    suite.repository.commit('Capture a new conversation');
     const backend = createEvaluationBackend({ score: 4.5 });
 
     const run = await gateAfterChange(suite, backend);

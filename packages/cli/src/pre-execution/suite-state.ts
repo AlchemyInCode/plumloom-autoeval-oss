@@ -1,4 +1,4 @@
-import { readFile, realpath } from 'node:fs/promises';
+import { realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 
 import { listEvalFileInputPaths } from '../configured-run/file-inputs.js';
@@ -10,6 +10,7 @@ import {
   type FingerprintedFile,
 } from './fingerprint.js';
 import { openGitRepository, type GitRepository, type GitRunner } from './git.js';
+import { readWithinCheckout } from './link-resolution.js';
 import type { PreExecutionPolicy } from './policy.js';
 
 /**
@@ -72,19 +73,27 @@ type FileOutcome =
   | { ok: true; file: FingerprintedFile; content: Buffer }
   | { ok: false; problem: SuiteStateProblem };
 
-/** Reads a file once, through any symbolic links, and returns its repository path and hash. */
+/**
+ * Reads a file once, through any symbolic links, and returns its repository
+ * path and hash. It is read the way the pre-execution check reads eval
+ * inputs: only a regular file, through a handle opened on the file the path
+ * led to.
+ */
 async function fingerprintFile(repositoryRoot: string, path: string): Promise<FileOutcome> {
-  let realPath: string;
-  let content: Buffer;
-  try {
-    realPath = await realpath(path);
-    content = await readFile(realPath);
-  } catch {
-    return { ok: false, problem: 'input_unreadable' };
+  const reading = await readWithinCheckout(repositoryRoot, path);
+  switch (reading.kind) {
+    case 'read':
+      return {
+        ok: true,
+        file: { file: reading.repositoryPath, contentSha256: sha256Hex(reading.content) },
+        content: reading.content,
+      };
+    case 'outside':
+    case 'unresolvable':
+      return { ok: false, problem: 'input_outside_repository' };
+    default:
+      return { ok: false, problem: 'input_unreadable' };
   }
-  const file = toRepositoryPath(repositoryRoot, realPath);
-  if (file === undefined) return { ok: false, problem: 'input_outside_repository' };
-  return { ok: true, file: { file, contentSha256: sha256Hex(content) }, content };
 }
 
 /** Paths come from the checkout; quoting keeps control characters out of logs. */

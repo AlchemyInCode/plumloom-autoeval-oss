@@ -123,6 +123,9 @@ preExecution:
   evidenceMaxAgeHours: 24
 `;
 
+/** The reference document every eval of the default suite reads. */
+export const REFUND_POLICY = '# Refund policy\nRefunds take 30 days.\n';
+
 export function evalFileContent(expected = 'The agent explains the refund window.'): string {
   return `${JSON.stringify(
     {
@@ -158,7 +161,7 @@ export async function createSuiteRepository(): Promise<TestRepository> {
     'evals/data/conversation.json',
     `${JSON.stringify({ messages: [{ role: 'user', content: 'Where is my refund?' }] })}\n`,
   );
-  await repository.write('docs/policy/refund.md', '# Refund policy\nRefunds take 30 days.\n');
+  await repository.write('docs/policy/refund.md', REFUND_POLICY);
   await repository.write('docs/guide.md', '# Guide\n');
   await repository.write('README.md', '# Example service\n');
   await repository.write('src/prompt.ts', "export const prompt = 'Be helpful.';\n");
@@ -245,17 +248,23 @@ export async function writeEvidence(
  * CI stores the approved base version. `evals` maps each eval path, relative
  * to the manifest, to its approved content.
  */
+/**
+ * Writes a trusted manifest outside any checkout, with the approved eval
+ * files at the paths it lists and the files they reference beside them. The
+ * defaults are the suite of `createSuiteRepository` as first committed.
+ */
 export async function writeTrustedManifest(
   content: string = SUITE_MANIFEST,
   evals: Readonly<Record<string, string>> = { 'evals/support.autoeval.json': evalFileContent() },
+  referenced: Readonly<Record<string, string>> = { 'docs/policy/refund.md': REFUND_POLICY },
 ): Promise<string> {
   const directory = await temporaryDirectory('autoeval-trusted-');
   const file = join(directory, 'autoeval.suite.yaml');
   await writeFile(file, content, 'utf8');
-  for (const [path, evalContent] of Object.entries(evals)) {
+  for (const [path, fileContent] of Object.entries({ ...referenced, ...evals })) {
     const target = join(directory, ...path.split('/'));
     await mkdir(dirname(target), { recursive: true });
-    await writeFile(target, evalContent, 'utf8');
+    await writeFile(target, fileContent, 'utf8');
   }
   return file;
 }

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { readEvalFile } from '../src/configured-run/file-inputs.js';
+import { readEvalFile, type InputReader } from '../src/configured-run/file-inputs.js';
 import {
   applyModelOverrides,
   parseConfiguredRunInput,
@@ -49,16 +49,20 @@ afterEach(removeTemporaryDirectories);
 
 const EVAL_FILE = 'evals/support.autoeval.json';
 
-async function validateEvalFile(file: string): Promise<void> {
-  const input = parseConfiguredRunInput(await readEvalFile(file));
+async function validateEvalFile(file: string, readInput?: InputReader): Promise<void> {
+  const input = parseConfiguredRunInput(await readEvalFile(file, undefined, readInput));
   requireModelOverridesForPublicPlaceholders(applyModelOverrides(input, {}));
 }
 
 /** Validates like `suite gate` and records the text of every file it reads. */
 function recordingValidator(texts: string[]) {
-  return async (file: string): Promise<void> => {
+  return async (file: string, readInput?: InputReader): Promise<void> => {
     const input = parseConfiguredRunInput(
-      await readEvalFile(file, (_path, content) => texts.push(Buffer.from(content).toString())),
+      await readEvalFile(
+        file,
+        (_path, content) => texts.push(Buffer.from(content).toString()),
+        readInput,
+      ),
     );
     requireModelOverridesForPublicPlaceholders(applyModelOverrides(input, {}));
   };
@@ -195,7 +199,7 @@ describe('the approved evaluation methodology', { timeout: 60_000 }, () => {
     }
   });
 
-  it('evaluates a change to what the eval judges: the expected behaviour', async () => {
+  it('blocks a change to the expected answer, which is approved test data', async () => {
     const suite = await pullRequestChangingEval(
       editedEval((file) => {
         file.configuration.expected = 'The agent explains the new 14-day refund window.';
@@ -209,7 +213,11 @@ describe('the approved evaluation methodology', { timeout: 60_000 }, () => {
       }),
     );
 
-    expect(decision).toMatchObject({ decision: 'EVALUATE', reasonCode: 'EVAL_INPUT_CHANGED' });
+    expect(decision).toMatchObject({
+      decision: 'BLOCK',
+      reasonCode: 'PROTECTED_FIELDS_CHANGED',
+      changedProtectedFields: ['expected answers'],
+    });
   });
 
   it.each([
@@ -217,12 +225,6 @@ describe('the approved evaluation methodology', { timeout: 60_000 }, () => {
       'the conversation it judges',
       'evals/data/conversation.json',
       `${JSON.stringify({ messages: [{ role: 'user', content: 'Can I return it?' }] })}\n`,
-      'EVAL_INPUT_CHANGED',
-    ],
-    [
-      'a reference document',
-      'docs/policy/refund.md',
-      'Refunds take 14 days.\n',
       'EVAL_INPUT_CHANGED',
     ],
     [
@@ -294,10 +296,17 @@ describe('the approved evaluation methodology', { timeout: 60_000 }, () => {
       await decide(suite.repository, { trustedManifestFile: suite.trustedManifestFile }),
     );
 
+    // Its scenarios are new test data; it sends no expected answer of its own
+    // and drops the approved reference document.
     expect(decision).toMatchObject({
       decision: 'BLOCK',
       reasonCode: 'PROTECTED_FIELDS_CHANGED',
-      changedProtectedFields: ['evaluation methodology'],
+      changedProtectedFields: [
+        'evaluation methodology',
+        'test scenarios',
+        'expected answers',
+        'reference documents',
+      ],
     });
   });
 
@@ -533,26 +542,27 @@ describe('eval inputs that cannot be read during the check', { timeout: 60_000 }
     return { repository, outside };
   }
 
-  it('blocks an eval file that could not be read but then passes validation', async () => {
+  it('blocks an eval file that is a directory in the working tree, without reading it', async () => {
     const { repository } = await suiteReadingOutside();
     const evalPath = repository.path(EVAL_FILE);
     const committed = await readFile(evalPath);
-    // A directory in its place makes the check's read fail, as a passing error would.
+    // A directory where Git committed a file: not a regular file, so never read.
     await rm(evalPath);
     await mkdir(evalPath);
-    const validate = vi.fn(async (file: string) => {
+    const validate = vi.fn(async (file: string, readInput: InputReader) => {
       await rm(evalPath, { recursive: true, force: true });
       await writeFile(evalPath, committed);
-      await validateEvalFile(file);
+      await validateEvalFile(file, readInput);
     });
 
     const decision = decisionOf(await decide(repository, { validateEvalFile: validate }));
 
-    expect(decision).toMatchObject({ decision: 'BLOCK', reasonCode: 'INPUT_CHANGED_DURING_CHECK' });
-    expect(validate).toHaveBeenCalled();
+    expect(decision).toMatchObject({ decision: 'BLOCK', reasonCode: 'INPUT_NOT_COMMITTED' });
+    expect(decision.reason).toContain('is not a regular file');
+    expect(validate).not.toHaveBeenCalled();
   });
 
-  it('blocks a referenced file that appears after the check found nothing there', async () => {
+  it('never reads a referenced file that appears after the check found nothing there', async () => {
     const repository = await createSuiteRepository();
     await repository.write(
       EVAL_FILE,
@@ -561,15 +571,19 @@ describe('eval inputs that cannot be read during the check', { timeout: 60_000 }
       }),
     );
     repository.commit('Reference a file that does not exist yet');
-    const validate = vi.fn(async (file: string) => {
+    const texts: string[] = [];
+    const validate = vi.fn(async (file: string, readInput: InputReader) => {
       // Untracked, so it would have been refused had it been there.
       await repository.write('docs/later.md', 'SECRET=created-during-the-check\n');
-      await validateEvalFile(file);
+      await recordingValidator(texts)(file, readInput);
     });
 
-    const decision = decisionOf(await decide(repository, { validateEvalFile: validate }));
-
-    expect(decision).toMatchObject({ decision: 'BLOCK', reasonCode: 'INPUT_CHANGED_DURING_CHECK' });
+    // Validation reads only what the check verified, so the new file stays unread.
+    await expect(decide(repository, { validateEvalFile: validate })).rejects.toMatchObject({
+      code: 'EVAL_FILE_READ_FAILED',
+    });
+    expect(validate).toHaveBeenCalled();
+    expect(texts.join('')).not.toContain('SECRET');
   });
 
   it('blocks a reference to a missing file outside the checkout as outside', async () => {

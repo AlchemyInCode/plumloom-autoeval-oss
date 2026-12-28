@@ -31,6 +31,14 @@ type ConfigurationRecord = Record<string, unknown>;
  */
 export type InputReadObserver = (path: string, content: Uint8Array) => void;
 
+/**
+ * Reads one input file. The default reads it from disk; a gated suite run
+ * passes the bytes its pre-execution check verified instead.
+ */
+export type InputReader = (path: string) => Promise<Buffer>;
+
+export const readInputFromDisk: InputReader = (path) => readFile(path);
+
 function readFailure(path: string, error: unknown): AutoevalError {
   return new AutoevalError(`File was not found or could not be read: ${path}`, {
     kind: 'usage',
@@ -43,12 +51,14 @@ async function readBounded(
   path: string,
   limit: number,
   onRead: InputReadObserver | undefined,
+  readInput: InputReader,
 ): Promise<string> {
   let bytes: Buffer;
   try {
-    bytes = await readFile(path);
+    bytes = await readInput(path);
   } catch (error) {
-    throw readFailure(path, error);
+    // A reader that already explains the failure, such as a file too large to verify, says so.
+    throw error instanceof AutoevalError ? error : readFailure(path, error);
   }
   onRead?.(path, bytes);
   const content = bytes.toString('utf8');
@@ -91,8 +101,9 @@ function normalizeArtifact(contextType: unknown, artifact: unknown, path: string
 async function readArtifactFile(
   path: string,
   onRead: InputReadObserver | undefined,
+  readInput: InputReader,
 ): Promise<unknown> {
-  const content = await readBounded(path, MAX_ARTIFACT_CHARS, onRead);
+  const content = await readBounded(path, MAX_ARTIFACT_CHARS, onRead, readInput);
   try {
     return JSON.parse(content) as unknown;
   } catch (error) {
@@ -107,8 +118,9 @@ async function readArtifactFile(
 async function readReferenceDocument(
   path: string,
   onRead: InputReadObserver | undefined,
+  readInput: InputReader,
 ): Promise<{ filename: string; content: string }> {
-  const content = await readBounded(path, MAX_REFERENCE_DOCUMENT_CHARS, onRead);
+  const content = await readBounded(path, MAX_REFERENCE_DOCUMENT_CHARS, onRead, readInput);
   if (content.trim() === '') {
     throw new AutoevalError(`${path} is empty.`, {
       kind: 'validation',
@@ -126,6 +138,7 @@ export async function resolveEvalFileInputs(
   parsedJson: unknown,
   baseDirectory: string,
   onRead?: InputReadObserver,
+  readInput: InputReader = readInputFromDisk,
 ): Promise<unknown> {
   const root = asRecord(parsedJson);
   const configuration = root === undefined ? undefined : asRecord(root.configuration);
@@ -155,7 +168,7 @@ export async function resolveEvalFileInputs(
     const path = resolveAgainst(baseDirectory, artifactFile);
     resolved.artifact = normalizeArtifact(
       configuration.contextType,
-      await readArtifactFile(path, onRead),
+      await readArtifactFile(path, onRead, readInput),
       path,
     );
   }
@@ -175,7 +188,9 @@ export async function resolveEvalFileInputs(
       : [];
     const documents: unknown[] = [...existing];
     for (const entry of referenceDocumentFiles as readonly string[]) {
-      documents.push(await readReferenceDocument(resolveAgainst(baseDirectory, entry), onRead));
+      documents.push(
+        await readReferenceDocument(resolveAgainst(baseDirectory, entry), onRead, readInput),
+      );
     }
     resolved.referenceDocuments = documents;
   }
@@ -217,13 +232,17 @@ export function listEvalFileInputPaths(
   };
 }
 
-/** Reads an eval file from disk and expands any file references it declares. */
-export async function readEvalFile(path: string, onRead?: InputReadObserver): Promise<unknown> {
+/** Reads an eval file and expands any file references it declares, from disk by default. */
+export async function readEvalFile(
+  path: string,
+  onRead?: InputReadObserver,
+  readInput: InputReader = readInputFromDisk,
+): Promise<unknown> {
   let bytes: Buffer;
   try {
-    bytes = await readFile(path);
+    bytes = await readInput(path);
   } catch (error) {
-    throw readFailure(path, error);
+    throw error instanceof AutoevalError ? error : readFailure(path, error);
   }
   onRead?.(path, bytes);
   let parsed: unknown;
@@ -236,5 +255,5 @@ export async function readEvalFile(path: string, onRead?: InputReadObserver): Pr
       cause: error,
     });
   }
-  return resolveEvalFileInputs(parsed, dirname(resolve(path)), onRead);
+  return resolveEvalFileInputs(parsed, dirname(resolve(path)), onRead, readInput);
 }
