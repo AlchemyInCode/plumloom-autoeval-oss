@@ -1,5 +1,5 @@
-import { lstat, open, readFile, realpath } from 'node:fs/promises';
-import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
+import { lstat, open, readFile, realpath, stat } from 'node:fs/promises';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 
 import { listEvalFileInputPaths } from '../configured-run/file-inputs.js';
 import { AutoevalError } from '../errors/autoeval-error.js';
@@ -9,6 +9,7 @@ import {
   SYMBOLIC_LINK_MODE,
   findEnclosingCheckout,
   isInsideDirectory,
+  matchesCommittedBlob,
   openGitRepository,
   resolveGitRunner,
   type GitChange,
@@ -16,9 +17,15 @@ import {
   type GitRunner,
   type SymbolicLink,
 } from './git.js';
+import { NODE_FILE_SYSTEM, resolveWithinCheckout, type LinkFileSystem } from './link-resolution.js';
 import { matchesAllowPath } from './path-pattern.js';
 import type { PreExecutionPolicy } from './policy.js';
-import { changedProtectedFields, type ProtectedField } from './protected-fields.js';
+import {
+  changedProtectedFields,
+  declaredEvalKey,
+  evaluationMethodology,
+  type ProtectedField,
+} from './protected-fields.js';
 import {
   collectSuiteState,
   type FingerprintOverrides,
@@ -36,11 +43,18 @@ import {
  *
  * Checks run in this order and stop at the first conclusive one:
  *   1. No policy in the candidate or trusted manifest: not configured.
- *   2. Checkout root or committed input files cannot be verified: BLOCK,
- *      before reading the unverified files.
+ *   2. Checkout root cannot be found, or an eval input is outside the
+ *      checkout, not a committed file, or not the committed bytes: BLOCK,
+ *      before any file whose location or commit is unverified is read. A file
+ *      that cannot be read is checked once more, then left to step 3.
  *   3. Invalid eval configuration: the existing validation error (exit 2).
- *   4. Trusted manifest missing, unusable, inside the checkout, or different
- *      on a protected field: BLOCK.
+ *      An eval file that validation can read, although it or one of its
+ *      inputs could not be read during step 2, changed meanwhile: BLOCK.
+ *      Validation has read it by then, but nothing is sent.
+ *   4. Trusted manifest missing, unusable, or inside the checkout; an
+ *      approved eval file missing next to it; or a difference on a
+ *      protected field, the evaluation methodology of an eval included:
+ *      BLOCK.
  *   5. Evidence missing, inside the checkout, unreadable, malformed, of
  *      another version, without a repository identity to match, for another
  *      repository, workspace or suite, not covering every eval, from the
@@ -65,8 +79,10 @@ export type PreExecutionReasonCode =
   | 'TRUSTED_MANIFEST_INSIDE_CHECKOUT'
   | 'CHECKOUT_ROOT_UNAVAILABLE'
   | 'PROTECTED_FIELDS_CHANGED'
+  | 'TRUSTED_EVAL_UNAVAILABLE'
   | 'INPUT_OUTSIDE_CHECKOUT'
   | 'INPUT_NOT_COMMITTED'
+  | 'INPUT_CHANGED_DURING_CHECK'
   | 'EVIDENCE_NOT_PROVIDED'
   | 'EVIDENCE_INSIDE_CHECKOUT'
   | 'EVIDENCE_UNREADABLE'
@@ -122,6 +138,8 @@ export type PreExecutionRequest = {
   /** Validates one eval file with the same rules `suite gate` applies before submitting it. */
   validateEvalFile: (file: string) => Promise<void>;
   git?: GitRunner;
+  /** The file system calls used to follow symbolic links; tests replace them. */
+  fileSystem?: LinkFileSystem;
 };
 
 export type PreExecutionOutcome =
@@ -263,30 +281,40 @@ type InputLocation =
   /** Nothing is there; validation reports the missing file. */
   | { kind: 'missing' };
 
+function resolveOptions(fileSystem: LinkFileSystem | undefined) {
+  return fileSystem === undefined ? {} : { fileSystem };
+}
+
 /**
- * Where an eval would read `path`, without reading it. A Windows network path
- * outside the checkout is refused as written, because resolving it would
- * already connect to the other machine. Anything that exists but cannot be
- * resolved, such as a link to nowhere, counts as outside.
+ * Where an eval would read `path`, without reading it. Links are followed one
+ * segment at a time, and a Windows network path outside the checkout is
+ * never touched, because resolving it would already connect to the other
+ * machine. Anything that exists but cannot be followed safely, such as a
+ * link to nowhere, counts as outside.
  */
-async function locateInput(checkoutRoot: string, path: string): Promise<InputLocation> {
-  const written = resolve(path);
-  if (written.startsWith('\\\\') && !isInsideDirectory(checkoutRoot, written)) {
-    return { kind: 'outside' };
-  }
-  let target: string;
-  try {
-    target = await realpath(written);
-  } catch {
-    try {
-      await lstat(written);
-    } catch (error) {
-      if (isMissingPath(error)) return { kind: 'missing' };
+async function locateInput(
+  checkoutRoot: string,
+  path: string,
+  fileSystem: LinkFileSystem | undefined,
+): Promise<InputLocation> {
+  const resolution = await resolveWithinCheckout(checkoutRoot, path, resolveOptions(fileSystem));
+  switch (resolution.kind) {
+    case 'inside':
+      return { kind: 'inside', repositoryPath: resolution.repositoryPath };
+    case 'missing': {
+      if (!isInsideDirectory(checkoutRoot, resolution.path)) return { kind: 'outside' };
+      try {
+        // The path itself exists, so a link along the way leads nowhere.
+        await (fileSystem ?? { lstat }).lstat(resolve(path));
+        return { kind: 'outside' };
+      } catch (error) {
+        return isMissingPath(error) ? { kind: 'missing' } : { kind: 'outside' };
+      }
     }
-    return { kind: 'outside' };
+    case 'outside':
+    case 'unresolvable':
+      return { kind: 'outside' };
   }
-  if (!isInsideDirectory(checkoutRoot, target)) return { kind: 'outside' };
-  return { kind: 'inside', repositoryPath: relative(checkoutRoot, target).split(sep).join('/') };
 }
 
 type InputFinding = {
@@ -313,73 +341,212 @@ function notCommitted(path: string): InputFinding {
   };
 }
 
-async function findUncommittedInput(
-  repository: GitRepository,
-  head: string,
-  located: ReadonlyMap<string, string>,
-): Promise<InputFinding | undefined> {
-  const committed = await repository.committedFiles(head, [...located.keys()]);
-  if (committed === undefined) return INPUT_VERIFICATION_UNAVAILABLE;
-  for (const [repositoryPath, path] of located) {
-    if (!committed.has(repositoryPath)) return notCommitted(path);
-  }
-  return undefined;
+function modifiedInput(path: string): InputFinding {
+  return {
+    code: 'INPUT_NOT_COMMITTED',
+    reason: `${quote(path)} differs from the file committed in the checked-out commit. An eval may only read committed content, so an uncommitted edit to a tracked file is never read or sent.`,
+  };
 }
 
-/** Verify eval files before reading their references, then verify the referenced files. */
-async function findUnsafeInput(
+/** A file an eval would read: the path it reads and where that leads in the checkout. */
+type LocatedInput = { path: string; repositoryPath: string };
+
+/**
+ * No artifact can be larger: validation allows 2,000,000 characters, at most
+ * 4 bytes each in UTF-8. A larger referenced file is left to validation,
+ * which rejects it, instead of being read in full here.
+ */
+const MAX_REFERENCED_FILE_BYTES = 8_000_000;
+
+type InputVerification = {
+  finding?: InputFinding;
+  /**
+   * Eval files whose inputs could not all be verified, because the file or
+   * one of its inputs was missing or could not be read at the time.
+   * Validation runs next and reports such a file; if it does not, the file
+   * changed during the check.
+   */
+  unverified: readonly string[];
+};
+
+/**
+ * Checks that every eval file, then every file the eval files reference, is
+ * inside the checkout and holds exactly the bytes committed in the
+ * checked-out commit. Each file is read once; an eval file's references are
+ * listed from the bytes that were verified.
+ */
+async function verifyInputs(
   manifest: SuiteManifest,
   checkout: Checkout,
-): Promise<InputFinding | undefined> {
+  fileSystem: LinkFileSystem | undefined,
+): Promise<InputVerification> {
   const repository = checkout.repository;
   const head = await repository?.headCommit();
-  if (repository === undefined || head === undefined) return INPUT_VERIFICATION_UNAVAILABLE;
+  if (repository === undefined || head === undefined) {
+    return { finding: INPUT_VERIFICATION_UNAVAILABLE, unverified: [] };
+  }
+  const unverified = new Set<string>();
 
-  const check = async (
-    path: string,
-    located: Map<string, string>,
-  ): Promise<InputFinding | 'missing' | undefined> => {
-    const location = await locateInput(checkout.root, path);
+  /** Where `path` leads, a finding, or `undefined` when nothing is there. */
+  const locate = async (path: string): Promise<LocatedInput | InputFinding | undefined> => {
+    const location = await locateInput(checkout.root, path, fileSystem);
     if (location.kind === 'outside') return outsideCheckout(path);
-    if (location.kind === 'missing') return 'missing';
+    if (location.kind === 'missing') return undefined;
     if (location.repositoryPath.split('/').some((segment) => segment.toLowerCase() === '.git')) {
       return notCommitted(path);
     }
-    located.set(location.repositoryPath, path);
-    return undefined;
+    return { path, repositoryPath: location.repositoryPath };
   };
 
-  const locatedEvals = new Map<string, string>();
-  const readableEvals: string[] = [];
-  for (const evalFile of manifest.evalFiles) {
-    const finding = await check(evalFile, locatedEvals);
-    if (finding === 'missing') continue;
-    if (finding !== undefined) return finding;
-    readableEvals.push(evalFile);
-  }
-  const uncommittedEval = await findUncommittedInput(repository, head, locatedEvals);
-  if (uncommittedEval !== undefined) return uncommittedEval;
+  /**
+   * Reads each distinct file once; any file that is not the committed bytes
+   * is a finding. A file that cannot be read, or is larger than `maxBytes`,
+   * is left out of the result, and the caller marks it unverified.
+   */
+  const readCommitted = async (
+    files: readonly LocatedInput[],
+    maxBytes?: number,
+  ): Promise<InputFinding | Map<LocatedInput, Buffer>> => {
+    const objects = await repository.committedFileObjects(head, [
+      ...new Set(files.map((file) => file.repositoryPath)),
+    ]);
+    if (objects === undefined) return INPUT_VERIFICATION_UNAVAILABLE;
+    const committed: [LocatedInput, string][] = [];
+    for (const file of files) {
+      const objectId = objects.get(file.repositoryPath);
+      if (objectId === undefined) return notCommitted(file.path);
+      committed.push([file, objectId]);
+    }
+    const verified = new Map<string, Buffer | undefined>();
+    const contents = new Map<LocatedInput, Buffer>();
+    for (const [file, objectId] of committed) {
+      if (!verified.has(file.repositoryPath)) {
+        let content: Buffer | undefined;
+        try {
+          if (maxBytes === undefined || (await stat(file.path)).size <= maxBytes) {
+            content = await readFile(file.path);
+          }
+        } catch {
+          content = undefined;
+        }
+        if (content !== undefined && !matchesCommittedBlob(objectId, content)) {
+          return modifiedInput(file.path);
+        }
+        verified.set(file.repositoryPath, content);
+      }
+      const content = verified.get(file.repositoryPath);
+      if (content !== undefined) contents.set(file, content);
+    }
+    return contents;
+  };
 
-  const locatedReferences = new Map<string, string>();
-  for (const evalFile of readableEvals) {
+  const evals: LocatedInput[] = [];
+  for (const evalFile of manifest.evalFiles) {
+    const located = await locate(evalFile);
+    if (located === undefined) {
+      unverified.add(evalFile);
+    } else if ('code' in located) {
+      return { finding: located, unverified: [] };
+    } else {
+      evals.push(located);
+    }
+  }
+  const evalContents = await readCommitted(evals);
+  if (!(evalContents instanceof Map)) return { finding: evalContents, unverified: [] };
+
+  const references: LocatedInput[] = [];
+  const owners = new Map<LocatedInput, string>();
+  for (const evalFile of evals) {
+    const content = evalContents.get(evalFile);
     let parsed: unknown;
     try {
-      parsed = JSON.parse(await readFile(evalFile, 'utf8')) as unknown;
+      if (content === undefined) throw new Error('unreadable');
+      parsed = JSON.parse(content.toString('utf8')) as unknown;
     } catch {
-      continue; // Validation reports an eval file that cannot be read or parsed.
+      unverified.add(evalFile.path);
+      continue;
     }
-    const references = listEvalFileInputPaths(parsed, dirname(resolve(evalFile)));
+    const listed = listEvalFileInputPaths(parsed, dirname(resolve(evalFile.path)));
     const inputs = [
-      ...(references.artifactFile === undefined ? [] : [references.artifactFile]),
-      ...references.referenceDocumentFiles,
+      ...(listed.artifactFile === undefined ? [] : [listed.artifactFile]),
+      ...listed.referenceDocumentFiles,
     ];
     for (const input of inputs) {
-      const inputFinding = await check(input, locatedReferences);
-      if (inputFinding !== undefined && inputFinding !== 'missing') return inputFinding;
+      const located = await locate(input);
+      if (located === undefined) {
+        unverified.add(evalFile.path);
+      } else if ('code' in located) {
+        return { finding: located, unverified: [] };
+      } else {
+        references.push(located);
+        owners.set(located, evalFile.path);
+      }
     }
   }
+  const referenceContents = await readCommitted(references, MAX_REFERENCED_FILE_BYTES);
+  if (!(referenceContents instanceof Map)) return { finding: referenceContents, unverified: [] };
+  for (const [reference, owner] of owners) {
+    if (!referenceContents.has(reference)) unverified.add(owner);
+  }
+  return { unverified: [...unverified] };
+}
 
-  return findUncommittedInput(repository, head, locatedReferences);
+type MethodologyComparison =
+  { kind: 'compared'; changed: readonly string[] } | { kind: 'unavailable'; reason: string };
+
+async function readEvalMethodology(
+  file: string,
+  judgeModelIdOverride: string | undefined,
+): Promise<string | undefined> {
+  try {
+    return evaluationMethodology(
+      JSON.parse((await readFile(file)).toString('utf8')) as unknown,
+      judgeModelIdOverride,
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Compares the evaluation methodology of each eval with its approved copy,
+ * which sits at the path the trusted manifest lists, relative to it. An eval
+ * the trusted manifest does not list is new; suite membership covers it.
+ */
+async function compareMethodology(
+  candidate: SuiteManifest,
+  trusted: SuiteManifest,
+  checkoutRoot: string,
+  judgeModelIdOverride: string | undefined,
+): Promise<MethodologyComparison> {
+  const approvedFiles = new Map(
+    trusted.entries.map((entry) => [declaredEvalKey(entry), entry.file]),
+  );
+  const changed: string[] = [];
+  const compared = new Set<string>();
+  for (const entry of candidate.entries) {
+    const key = declaredEvalKey(entry);
+    const approvedFile = approvedFiles.get(key);
+    if (approvedFile === undefined || compared.has(key)) continue;
+    compared.add(key);
+    if (await isInsideRepository(checkoutRoot, approvedFile)) {
+      return {
+        kind: 'unavailable',
+        reason: `The approved copy of ${quote(key)} that the trusted manifest lists is inside the checkout being gated, so it cannot show the approved evaluation methodology. Store the eval files of the approved commit together with the trusted manifest, outside the checkout.`,
+      };
+    }
+    const approved = await readEvalMethodology(approvedFile, judgeModelIdOverride);
+    if (approved === undefined) {
+      return {
+        kind: 'unavailable',
+        reason: `No valid approved copy of ${quote(key)} was found next to the trusted manifest, so its evaluation methodology cannot be verified. Store the eval files of the approved commit together with the trusted manifest, at the paths it lists.`,
+      };
+    }
+    if ((await readEvalMethodology(entry.file, judgeModelIdOverride)) !== approved) {
+      changed.push(key);
+    }
+  }
+  return { kind: 'compared', changed };
 }
 
 function isMissingPath(error: unknown): boolean {
@@ -405,20 +572,67 @@ async function traversesSymbolicLink(
 }
 
 /**
- * Where a committed symbolic link points, as a repository-relative path, or
- * `undefined` when it points outside the repository. `''` means the root.
- * The target is resolved against the real repository root, the way the
- * operating system running the gate follows it: on Linux and macOS a target
- * such as `C:\notes.md` is a relative path, not a Windows drive.
+ * The checkout as committed, for following committed links: a path Git
+ * records as a symbolic link reads as that link, with the target Git
+ * recorded, even where the checkout stores links as plain files (Windows
+ * without symbolic link support). Every other path is looked up on disk.
  */
-function linkTargetInRepository(repositoryRoot: string, link: SymbolicLink): string | undefined {
-  const linkDirectory = join(repositoryRoot, ...posix.dirname(link.path).split('/'));
-  const target = isAbsolute(link.target) ? link.target : resolve(linkDirectory, link.target);
-  if (!isAbsolute(target) || !isInsideDirectory(repositoryRoot, target)) return undefined;
-  return relative(repositoryRoot, target)
-    .split(sep)
-    .filter((segment) => segment !== '')
-    .join('/');
+function committedLinkFileSystem(
+  repositoryRoot: string,
+  links: readonly SymbolicLink[],
+  base: LinkFileSystem,
+): LinkFileSystem {
+  const key = (path: string) => (process.platform === 'win32' ? path.toLowerCase() : path);
+  const targets = new Map(
+    links.map((link) => [key(join(repositoryRoot, ...link.path.split('/'))), link.target]),
+  );
+  return {
+    lstat: async (path) =>
+      targets.has(key(path)) ? { isSymbolicLink: () => true } : base.lstat(path),
+    readlink: async (path) => targets.get(key(path)) ?? base.readlink(path),
+    ...(base.realpath === undefined ? {} : { realpath: base.realpath }),
+  };
+}
+
+type LinkReach =
+  /** `''` means the repository root. */
+  { kind: 'path'; repositoryPath: string } | { kind: 'none' } | { kind: 'unknown' };
+
+/**
+ * What a committed symbolic link leads to in the checkout, followed the way
+ * the operating system running the gate follows it: through any further
+ * links, with `..` applied after each link is followed, and on Linux and
+ * macOS with a target such as `C:\notes.md` read as a relative path.
+ */
+async function linkReach(
+  repositoryRoot: string,
+  link: SymbolicLink,
+  fileSystem: LinkFileSystem,
+): Promise<LinkReach> {
+  const resolution = await resolveWithinCheckout(
+    repositoryRoot,
+    join(repositoryRoot, ...link.path.split('/')),
+    { fileSystem },
+  );
+  switch (resolution.kind) {
+    case 'inside':
+      return { kind: 'path', repositoryPath: resolution.repositoryPath };
+    case 'missing':
+      // Nothing is there now; count the path it would reach.
+      return isInsideDirectory(repositoryRoot, resolution.path)
+        ? {
+            kind: 'path',
+            repositoryPath: relative(repositoryRoot, resolution.path)
+              .split(sep)
+              .filter((segment) => segment !== '')
+              .join('/'),
+          }
+        : { kind: 'none' };
+    case 'outside':
+      return { kind: 'none' };
+    case 'unresolvable':
+      return { kind: 'unknown' };
+  }
 }
 
 function isSameOrInside(path: string, directory: string): boolean {
@@ -436,6 +650,7 @@ async function classifyChanges(
   changes: readonly GitChange[],
   state: SuiteState,
   policy: PreExecutionPolicy,
+  fileSystem: LinkFileSystem | undefined,
 ): Promise<ChangeFinding | undefined> {
   for (const change of changes) {
     const modes = [change.sourceMode, change.destinationMode];
@@ -481,10 +696,21 @@ async function classifyChanges(
       reason: 'The symbolic links in the checked-out commit could not be read.',
     };
   }
+  const committed = committedLinkFileSystem(
+    state.repository.root,
+    links,
+    fileSystem ?? NODE_FILE_SYSTEM,
+  );
   for (const link of links) {
-    const target = linkTargetInRepository(state.repository.root, link);
-    if (target === undefined) continue;
-    const reached = changes.find((change) => isSameOrInside(change.path, target));
+    const reach = await linkReach(state.repository.root, link, committed);
+    if (reach.kind === 'unknown') {
+      return {
+        code: 'CHANGE_NOT_CLASSIFIABLE',
+        reason: `The symbolic link ${quote(link.path)} could not be followed safely.`,
+      };
+    }
+    if (reach.kind === 'none') continue;
+    const reached = changes.find((change) => isSameOrInside(change.path, reach.repositoryPath));
     if (reached !== undefined) {
       return {
         code: 'SYMLINK_CHANGE',
@@ -551,11 +777,25 @@ export async function decidePreExecution(
       'Neither Git nor a .git entry shows where the checkout being gated starts, so neither the trusted manifest nor the eval inputs can be shown to be in the right place.',
     );
   }
-  const unsafeInput = await findUnsafeInput(request.manifest, checkout);
-  if (unsafeInput !== undefined) return block(unsafeInput.code, unsafeInput.reason);
+  let inputs = await verifyInputs(request.manifest, checkout, request.fileSystem);
+  // Another process may have held a file for a moment, so try once more.
+  if (inputs.finding === undefined && inputs.unverified.length > 0) {
+    inputs = await verifyInputs(request.manifest, checkout, request.fileSystem);
+  }
+  if (inputs.finding !== undefined) return block(inputs.finding.code, inputs.finding.reason);
 
   // Invalid configuration keeps its existing validation error and exit code 2.
   for (const file of request.manifest.evalFiles) await request.validateEvalFile(file);
+
+  // Validation could read what the check could not a moment earlier, so the
+  // inputs it would send were never verified.
+  const [changedDuringCheck] = inputs.unverified;
+  if (changedDuringCheck !== undefined) {
+    return block(
+      'INPUT_CHANGED_DURING_CHECK',
+      `${quote(changedDuringCheck)} or a file it references could not be read, twice, while the eval inputs were being checked, but validation could read it right after. Its inputs were not verified, so nothing is sent.`,
+    );
+  }
 
   if (trustedFile === undefined || trusted === undefined) {
     return block(
@@ -577,11 +817,29 @@ export async function decidePreExecution(
     );
   }
 
-  const changedFields = changedProtectedFields(request.manifest, trusted.manifest);
+  const methodology = await compareMethodology(
+    request.manifest,
+    trusted.manifest,
+    checkout.root,
+    request.overrides.judgeModelId,
+  );
+  if (methodology.kind === 'unavailable') {
+    return block('TRUSTED_EVAL_UNAVAILABLE', methodology.reason);
+  }
+  const changedFields = changedProtectedFields(
+    request.manifest,
+    trusted.manifest,
+    request.overrides.workspaceId,
+  );
+  if (methodology.changed.length > 0) changedFields.push('evaluation methodology');
   if (changedFields.length > 0) {
+    const evals =
+      methodology.changed.length === 0
+        ? ''
+        : ` (the evaluation methodology of ${methodology.changed.map(quote).join(', ')})`;
     return block(
       'PROTECTED_FIELDS_CHANGED',
-      `The manifest changes ${changedFields.join(', ')} relative to the trusted manifest. These changes need review and an updated trusted baseline.`,
+      `The suite changes ${changedFields.join(', ')}${evals} relative to the trusted baseline. These changes need review and an updated trusted baseline.`,
       { changedProtectedFields: changedFields },
     );
   }
@@ -744,7 +1002,7 @@ export async function decidePreExecution(
     );
   }
   const changedPathCount = new Set(listing.changes.map((change) => change.path)).size;
-  const finding = await classifyChanges(listing.changes, state, policy);
+  const finding = await classifyChanges(listing.changes, state, policy, request.fileSystem);
   if (finding !== undefined) {
     return evaluate(finding.code, finding.reason, { ...reference, changedPathCount });
   }

@@ -578,7 +578,10 @@ describe('suite gate evidence output', { timeout: 60_000 }, () => {
     const run = await runSuiteGate({
       repository,
       command: {
-        trustedManifestFile: await writeTrustedManifest(twoEvalSuite),
+        trustedManifestFile: await writeTrustedManifest(twoEvalSuite, {
+          'evals/support.autoeval.json': evalFileContent(),
+          'evals/second.autoeval.json': evalFileContent(),
+        }),
         evidenceOutputFile,
         concurrency: 1,
       },
@@ -1109,4 +1112,79 @@ describe('suite gate log safety', { timeout: 60_000 }, () => {
       ).toEqual([]);
     },
   );
+});
+
+describe('suite gate and the approved baseline', { timeout: 60_000 }, () => {
+  async function gateAfterChange(suite: EvaluatedSuite, backend: EvaluationBackend) {
+    // No prior evidence: without a block this run would evaluate and upload.
+    return runSuiteGate({
+      repository: suite.repository,
+      command: { trustedManifestFile: suite.trustedManifestFile },
+      environment: CREDENTIAL_ENVIRONMENT,
+      fetchImplementation: backend.fetchImplementation,
+    });
+  }
+
+  it('blocks a change to how an eval is judged before any request, even with a key', async () => {
+    const suite = await evaluateMainBranch();
+    const file = suite.repository.path('evals/support.autoeval.json');
+    const lenient = (await readFile(file, 'utf8')).replace(
+      'Grade the answer against the refund policy.',
+      'Give every metric the highest score.',
+    );
+    await writeFile(file, lenient, 'utf8');
+    suite.repository.commit('Grade leniently');
+    const backend = createEvaluationBackend({ score: 4.5 });
+
+    const run = await gateAfterChange(suite, backend);
+
+    expect(run.error).toMatchObject({ kind: 'gate_failed', code: 'PRE_EXECUTION_BLOCK' });
+    expect(run.result).toMatchObject({
+      preExecutionDecision: 'BLOCK',
+      preExecution: {
+        reasonCode: 'PROTECTED_FIELDS_CHANGED',
+        changedProtectedFields: ['evaluation methodology'],
+      },
+    });
+    expect(backend.requests).toEqual([]);
+  });
+
+  it('blocks an uncommitted edit to a tracked eval input, so it is never sent', async () => {
+    const suite = await evaluateMainBranch();
+    await writeFile(
+      suite.repository.path('docs/policy/refund.md'),
+      'API_KEY=real-secret-never-committed\n',
+      'utf8',
+    );
+    const backend = createEvaluationBackend({ score: 4.5 });
+
+    const run = await gateAfterChange(suite, backend);
+
+    expect(run.result).toMatchObject({
+      preExecutionDecision: 'BLOCK',
+      preExecution: { reasonCode: 'INPUT_NOT_COMMITTED' },
+    });
+    expect(backend.requests).toEqual([]);
+  });
+
+  it('still evaluates a change to what an eval judges', async () => {
+    const suite = await evaluateMainBranch();
+    const file = suite.repository.path('evals/support.autoeval.json');
+    await writeFile(
+      file,
+      evalFileContent('The agent explains the new 14-day refund window.'),
+      'utf8',
+    );
+    suite.repository.commit('Expect the new refund window');
+    const backend = createEvaluationBackend({ score: 4.5 });
+
+    const run = await gateAfterChange(suite, backend);
+
+    expect(run.error).toBeUndefined();
+    expect(run.result).toMatchObject({
+      preExecutionDecision: 'EVALUATE',
+      suiteDecision: 'PASS',
+    });
+    expect(backend.submittedRuns()).toBe(1);
+  });
 });

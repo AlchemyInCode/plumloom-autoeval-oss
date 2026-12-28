@@ -240,10 +240,47 @@ export async function writeEvidence(
   return file;
 }
 
-/** Copies a manifest outside the checkout, the way CI stores the approved base version. */
-export async function writeTrustedManifest(content: string = SUITE_MANIFEST): Promise<string> {
+/**
+ * Copies a manifest and the eval files it lists outside the checkout, the way
+ * CI stores the approved base version. `evals` maps each eval path, relative
+ * to the manifest, to its approved content.
+ */
+export async function writeTrustedManifest(
+  content: string = SUITE_MANIFEST,
+  evals: Readonly<Record<string, string>> = { 'evals/support.autoeval.json': evalFileContent() },
+): Promise<string> {
   const directory = await temporaryDirectory('autoeval-trusted-');
   const file = join(directory, 'autoeval.suite.yaml');
   await writeFile(file, content, 'utf8');
+  for (const [path, evalContent] of Object.entries(evals)) {
+    const target = join(directory, ...path.split('/'));
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, evalContent, 'utf8');
+  }
   return file;
+}
+
+/**
+ * Exports every file of `commit` outside the checkout and returns the copy of
+ * the manifest, as the sample workflow does for the approved commit.
+ */
+export async function writeApprovedCopy(
+  repository: TestRepository,
+  commit = 'HEAD',
+  manifest = 'autoeval.suite.yaml',
+): Promise<string> {
+  const directory = await temporaryDirectory('autoeval-approved-');
+  const paths = repository
+    .git(['ls-tree', '-r', '-z', '--name-only', '--full-tree', commit])
+    .split('\0')
+    .filter((path) => path !== '');
+  for (const path of paths) {
+    const target = join(directory, ...path.split('/'));
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(
+      target,
+      execFileSync('git', ['show', `${commit}:${path}`], { cwd: repository.root }),
+    );
+  }
+  return join(directory, ...manifest.split('/'));
 }

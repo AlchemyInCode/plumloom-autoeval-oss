@@ -905,7 +905,9 @@ describe('pre-execution guards that need a specific setup', { timeout: 60_000 },
     },
   );
 
-  it('evaluates when a referenced input cannot be read for fingerprinting', async () => {
+  // Validation that accepts a file the check could not read means the file
+  // changed in between, so what it reads was never verified.
+  it('blocks when a referenced input that could not be read passes validation', async () => {
     const repository = await createSuiteRepository();
     const priorEvidenceFile = await writeEvidence(repository);
     repository.git(['rm', '--quiet', 'evals/data/conversation.json']);
@@ -915,7 +917,10 @@ describe('pre-execution guards that need a specific setup', { timeout: 60_000 },
       await decide(repository, { priorEvidenceFile, validateEvalFile: () => Promise.resolve() }),
     );
 
-    expect(decision.reasonCode).toBe('INPUT_UNREADABLE');
+    expect(decision).toMatchObject({
+      decision: 'BLOCK',
+      reasonCode: 'INPUT_CHANGED_DURING_CHECK',
+    });
   });
 
   it('blocks when Git reports a root outside the checkout', async () => {

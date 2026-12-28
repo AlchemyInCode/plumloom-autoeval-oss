@@ -9,6 +9,7 @@ import {
   writeSuiteEvidenceFile,
 } from '../pre-execution/evidence-output.js';
 import type { GitRunner } from '../pre-execution/git.js';
+import { isSafeToRead } from '../pre-execution/link-resolution.js';
 import {
   collectSuiteState,
   type FingerprintOverrides,
@@ -125,6 +126,14 @@ export async function preExecuteSuiteGate(
   let source: string | undefined;
   let manifest: SuiteManifest;
   try {
+    // Nothing shows yet where the checkout starts, so at least never follow a
+    // link to a network path or read anything but a regular file.
+    if (!(await isSafeToRead(input.manifestFile))) {
+      throw new AutoevalError(
+        `Suite manifest ${JSON.stringify(input.manifestFile)} was not read: it is not a regular file, or it is reached through a symbolic link that cannot be followed safely, such as one to a network path.`,
+        { kind: 'usage', code: 'SUITE_MANIFEST_READ_FAILED' },
+      );
+    }
     source = await readSuiteManifestSource(input.manifestFile);
     manifest = parseSuiteManifest(source, input.manifestFile);
   } catch (error) {
