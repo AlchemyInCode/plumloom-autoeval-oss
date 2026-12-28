@@ -67,7 +67,7 @@ autoeval whoami
 
 `--help` confirms the install. `whoami` is the first command that talks to Plumloom, so it confirms
 connectivity and the key together. If it fails, the
-[troubleshooting guide](../../TROUBLESHOOTING.md) lists each error and its fix.
+[troubleshooting guide](./troubleshooting.md) lists each error and its fix.
 
 ## 5. Create an evaluation from a file
 
@@ -237,4 +237,4 @@ It saves the evaluation as `Quickstart Baseline - <timestamp>` and prints a read
 - [CLI reference](./cli-reference.md): exact options, output, and exit codes
 - [Release gating for CI](./release-gating.md)
 - [MCP server](./mcp.md)
-- [Troubleshooting](../../TROUBLESHOOTING.md)
+- [Troubleshooting](./troubleshooting.md)

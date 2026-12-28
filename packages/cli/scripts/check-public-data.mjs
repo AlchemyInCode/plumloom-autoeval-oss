@@ -9,10 +9,11 @@
  *   - no credential-like values (pl_sk_*, sk-*, Bearer tokens, long base64/hex secrets)
  *   - no account identity fields (userSystemId values)
  *
- * Usage: node scripts/check-public-data.mjs [rootDir]
+ * Usage: node packages/cli/scripts/check-public-data.mjs [rootDir]
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { join, resolve, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 /**
  * Directories scanned for public source and shipped-to-users data, including
@@ -31,16 +32,13 @@ export const PUBLIC_DATA_DIRS = [
 /** Documentation files are scanned for concrete identifiers as well. */
 export const PUBLIC_DOC_DIRS = ['docs'];
 
-/** Public documentation and configuration that live at repository root. */
+/** Public documentation and configuration outside recursively scanned directories. */
 export const PUBLIC_ROOT_FILES = [
   'README.md',
-  'CONTRIBUTING.md',
-  'SECURITY.md',
-  'TROUBLESHOOTING.md',
+  '.github/CONTRIBUTING.md',
+  '.github/SECURITY.md',
   'AGENTS.md',
-  'CODING_STANDARDS.md',
-  '.env.example',
-  'smoke-suite.yaml',
+  'examples/ci-gate-demo/.env.example',
   'plugin.json',
   'mcp.json',
   'gemini-extension.json',
@@ -264,9 +262,10 @@ export function scanPublicData(root) {
   return violations;
 }
 
-const invokedDirectly = process.argv[1] && import.meta.url.endsWith(relative('/', process.argv[1]));
+const invokedDirectly =
+  process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
 if (invokedDirectly) {
-  const root = process.argv[2] ?? process.cwd();
+  const root = process.argv[2] ?? fileURLToPath(new URL('../../../', import.meta.url));
   const violations = scanPublicData(root);
   if (violations.length > 0) {
     console.error('Public example/test data contains real-looking identifiers:\n');

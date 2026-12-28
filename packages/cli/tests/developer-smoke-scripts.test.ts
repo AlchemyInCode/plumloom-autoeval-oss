@@ -1,6 +1,7 @@
 import { readFile, stat } from 'node:fs/promises';
 
 import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
 
 const BASH_SCRIPT = new URL('../../../examples/smoke/smoke.sh', import.meta.url);
 const POWERSHELL_SCRIPT = new URL('../../../examples/smoke/smoke.ps1', import.meta.url);
@@ -14,6 +15,17 @@ async function smokeScripts(): Promise<{ bash: string; powershell: string }> {
 }
 
 describe('developer smoke reference scripts', () => {
+  it('resolves all smoke manifest fixtures relative to the manifest', async () => {
+    const manifest = new URL('../../../examples/smoke/smoke-suite.yaml', import.meta.url);
+    const parsed: unknown = parse(await readFile(manifest, 'utf8'));
+    expect(parsed).toHaveProperty('evals');
+    const { evals } = parsed as { evals: string[] };
+    expect(evals).toHaveLength(3);
+    for (const fixture of evals) {
+      expect((await stat(new URL(fixture, manifest))).isFile()).toBe(true);
+    }
+  });
+
   it('ships equivalent individual workflows for Bash and PowerShell', async () => {
     const { bash, powershell } = await smokeScripts();
 

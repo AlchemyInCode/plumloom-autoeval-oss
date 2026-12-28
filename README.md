@@ -194,8 +194,8 @@ A statistical `PASS` comes from evaluated results. In v0.1.8, an optional `preEx
 ## Documentation
 
 - [Docs home](docs/public/docs-home.md), [command guide](docs/public/commands.md), and [CLI reference](docs/public/cli-reference.md)
-- [Example evaluations](examples/evals/), [release gating reference](docs/public/release-gating.md), and [troubleshooting](TROUBLESHOOTING.md)
-- [Contributing](CONTRIBUTING.md), [security policy](SECURITY.md), and [Apache-2.0 license](LICENSE)
+- [Example evaluations](examples/evals/), [release gating reference](docs/public/release-gating.md), and [troubleshooting](docs/public/troubleshooting.md)
+- [Contributing](.github/CONTRIBUTING.md), [security policy](.github/SECURITY.md), and [Apache-2.0 license](LICENSE)
 
 ## Support
 

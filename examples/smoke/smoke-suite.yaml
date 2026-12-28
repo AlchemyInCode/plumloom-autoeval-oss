@@ -1,0 +1,7 @@
+# Synthetic placeholder: replace with a workspace from `autoeval workspace list`.
+workspace: ffffffff-ffff-4fff-8fff-ffffffffffff
+
+evals:
+  - ./fixtures/smoke-scenario.json
+  - ./fixtures/smoke-conversation.json
+  - ./fixtures/smoke-agent-trace.json

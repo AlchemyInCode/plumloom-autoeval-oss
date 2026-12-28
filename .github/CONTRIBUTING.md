@@ -15,7 +15,7 @@ pnpm install --frozen-lockfile
 
 ## Before making changes
 
-Read `AGENTS.md`, `CODING_STANDARDS.md`, `README.md`, and the relevant files under `docs/`. Consequential changes to authentication, public interfaces, dependencies, network boundaries, data models, or operating cost require an approved plan and an ADR under `docs/internal/adr/`.
+Read `AGENTS.md`, `docs/internal/coding-standards.md`, `README.md`, and the relevant files under `docs/`. Consequential changes to authentication, public interfaces, dependencies, network boundaries, data models, or operating cost require an approved plan and an ADR under `docs/internal/adr/`.
 
 Evaluation and account actions may call only the fixed Plumloom API endpoint. Do not add direct
 model-provider or evaluation-service integrations, and do not invent an API endpoint to complete a

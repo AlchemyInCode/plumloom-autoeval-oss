@@ -20,10 +20,16 @@
     "package:check": "pnpm --filter @plumloom/cli package:check",
     "verify:public": "pnpm check:public-data && pnpm --filter @plumloom/cli boundary:check && pnpm --filter @plumloom/cli build && pnpm --filter @plumloom/cli test && pnpm --filter @plumloom/cli package:check",
     "lint": "eslint . --max-warnings 0",
-    "check:public-data": "node scripts/check-public-data.mjs .",
+    "check:public-data": "node packages/cli/scripts/check-public-data.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "mcp": "node packages/cli/dist/mcp.js"
+  },
+  "prettier": {
+    "singleQuote": true,
+    "trailingComma": "all",
+    "printWidth": 100,
+    "endOfLine": "auto"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
