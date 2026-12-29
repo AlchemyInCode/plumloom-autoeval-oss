@@ -166,9 +166,16 @@ preExecution:
     expect(changedProtectedFields(candidate, trusted)).toEqual([]);
   });
 
-  it('does not protect the workspace, which the fingerprint covers instead', () => {
+  // The fingerprint only protects ALLOW: an evaluation in another workspace
+  // could be judged by other settings and still pass.
+  it('protects the workspace', () => {
     const candidate = parse(manifestWith(policy).replace('ws-1', 'ws-2'));
-    expect(changedProtectedFields(candidate, trusted)).toEqual([]);
+    expect(changedProtectedFields(candidate, trusted)).toEqual(['workspace']);
+  });
+
+  it('ignores a workspace change that --workspace overrides in both runs', () => {
+    const candidate = parse(manifestWith(policy).replace('ws-1', 'ws-2'));
+    expect(changedProtectedFields(candidate, trusted, 'ws-3')).toEqual([]);
   });
 
   it('reports a moved threshold with the same effect as unchanged', () => {

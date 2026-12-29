@@ -5,13 +5,43 @@
 # instead of submitting evaluations again.
 #
 # Three jobs, so that only an evaluation ever holds the API key:
-#   decide        reads the approved manifest from main and the evidence of an
+#   decide        reads the approved commit of main and the evidence of an
 #                 earlier PASS, then decides ALLOW, EVALUATE, or BLOCK with
 #                 `autoeval suite gate --decision-only`. It gets no API key and
 #                 a read-only token.
 #   evaluate      runs only for EVALUATE, and only here is AUTOEVAL_API_KEY
 #                 available, from a GitHub environment.
 #   release-gate  reports the result of the decision and any evaluation.
+#
+# It runs for pushes to main and for pull requests into main, and fails for
+# any other event rather than gate it as if it were main. pull_request_target
+# would check out main instead of the pull request, and merge queues
+# (merge_group) are not supported.
+#
+# The approved commit is the commit of main a pull request was merged into, or
+# the pushed commit itself on main. Both jobs that run the CLI export its files
+# outside the checkout: the manifest there is the trusted manifest, and the
+# eval files it lists, with the files they reference, hold the approved
+# evaluation methodology (judge model, evaluator instructions, runs per
+# scenario, selected metrics, context type) and test data (scenarios, expected
+# answers, reference documents), which a pull request cannot change without a
+# BLOCK.
+#
+# The CLI is installed with `npm ci` from .github/autoeval/package-lock.json as
+# committed in the approved commit, so the CLI and each of its dependencies
+# are the versions that file records, checked against its integrity hashes,
+# and nothing in a pull request can change what is installed. Create the
+# directory once, with a CLI version that compares the evaluation methodology
+# and test data (0.1.9 or later; both jobs check this):
+#   mkdir -p .github/autoeval && cd .github/autoeval
+#   echo '{ "private": true }' > package.json
+#   npm install --package-lock-only --save-exact --ignore-scripts @plumloom/cli@0.1.9
+# and commit both files. Update the version the same way. The version is part
+# of the evidence, so a new version triggers one fresh evaluation. Dependabot
+# can keep the file current: add the npm ecosystem for /.github/autoeval.
+#
+# Each action is pinned to the commit of a release, with the version in a
+# comment. Dependabot updates those too, with the github-actions ecosystem.
 #
 # To require this gate for merges, use an active organization or enterprise
 # ruleset with "Require workflows to pass before merging". Select this workflow
@@ -31,12 +61,14 @@
 #                            pull request run can use this key, whatever it
 #                            changes in this file.
 #   - autoeval-pull-request  for pull requests. Add required reviewers and turn
-#                            on "Prevent self-review": a reviewer other than
-#                            the author then reads the pull request, .github/
-#                            included, before its evaluation gets the key.
-#                            Without reviewers, anyone who can push a branch
-#                            here can use this key, as with a repository
-#                            secret, so keep it to a key you can revoke.
+#                            on "Prevent self-review", so that whoever
+#                            triggered a run cannot approve it: another
+#                            reviewer has to approve, after reading the pull
+#                            request, .github/ included, before its evaluation
+#                            gets the key. Without reviewers, anyone who can
+#                            push a branch here can use this key, as with a
+#                            repository secret, so keep it to a key you can
+#                            revoke.
 # Delete any repository or organization secret named AUTOEVAL_API_KEY, so that
 # no other workflow can read a key. Environment secrets and branch rules need a
 # plan that offers them for this repository (GitHub Free does on public
@@ -50,8 +82,11 @@
 # gate it.
 #
 # The decision is only as trustworthy as this file, the manifest, and the way
-# they reach main. Add .github/ and evals/autoeval.suite.yaml to CODEOWNERS and
-# require code owner review on main. Never add .github/ to allowPaths.
+# they reach main. Add .github/, evals/, and every file an eval references to
+# CODEOWNERS and require code owner review on main: the gate fixes how evals
+# are judged and what they are tested on, while the application and the
+# conversations and traces captured from it stay reviewable. Never add
+# .github/ to allowPaths.
 #
 # The evidence artifact contains the workspace, evaluation, and run IDs. On a
 # public repository, anyone signed in to GitHub can download it.
@@ -72,11 +107,13 @@ permissions: {}
 env:
   APPROVED_BRANCH: main
   MANIFEST: evals/autoeval.suite.yaml
+  CLI_LOCKFILE_DIRECTORY: .github/autoeval
   EVIDENCE_ARTIFACT: autoeval-suite-evidence
 
 jobs:
   decide:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       # Find and download the evidence recorded by runs on main.
@@ -85,17 +122,10 @@ jobs:
       decision: ${{ steps.decide.outputs.decision }}
       reason-code: ${{ steps.decide.outputs.reason-code }}
     steps:
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-      # Pin a version that supports --decision-only. The version is part of the
-      # evidence, so updating it triggers one fresh evaluation. It is installed
-      # from outside the checkout, so nothing in a pull request can change how,
-      # and no install script of a dependency runs.
-      - name: Install the CLI
-        working-directory: ${{ runner.temp }}
-        run: npm install --global --ignore-scripts @plumloom/cli@0.1.8
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The decision compares commits, so it needs the full history.
           fetch-depth: 0
@@ -105,29 +135,86 @@ jobs:
       # network, and a change that is allowed must not depend on either. Run it
       # locally when you change the suite.
 
-      - name: Read the approved manifest
+      - name: Export the approved commit
         id: approved
         shell: bash
         run: |
           set -euo pipefail
-          # For a pull request, HEAD is GitHub's merge commit and its first
-          # parent is the commit of main it was merged into. On main, HEAD
-          # itself has been approved.
-          approved=HEAD
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then approved=HEAD^1; fi
+          case "$GITHUB_EVENT_NAME" in
+            push)
+              if [[ "$GITHUB_REF" != "refs/heads/$APPROVED_BRANCH" ]]; then
+                echo "::error::This workflow gates pushes to $APPROVED_BRANCH only, not to $GITHUB_REF."
+                exit 1
+              fi
+              # On main, HEAD itself has been approved.
+              approved=HEAD
+              ;;
+            pull_request)
+              if [[ "$GITHUB_BASE_REF" != "$APPROVED_BRANCH" ]]; then
+                echo "::error::This workflow gates pull requests into $APPROVED_BRANCH only, not into $GITHUB_BASE_REF."
+                exit 1
+              fi
+              # HEAD is GitHub's merge commit, and its first parent is the
+              # commit of main it was merged into.
+              approved=HEAD^1
+              ;;
+            merge_group)
+              echo '::error::Merge queues are not supported. Remove the merge_group trigger from this workflow.'
+              exit 1
+              ;;
+            *)
+              echo "::error::The $GITHUB_EVENT_NAME event is not supported. This workflow runs for pushes to $APPROVED_BRANCH and pull requests into it only."
+              exit 1
+              ;;
+          esac
           # Checking out the pull request's own commit instead would let the
           # pull request approve itself, so the commit must be part of main.
           if ! git merge-base --is-ancestor "$approved" "refs/remotes/origin/$APPROVED_BRANCH"; then
-            echo "::error::The approved manifest must come from $APPROVED_BRANCH. Check out the default ref for this event."
+            echo "::error::The approved commit must come from $APPROVED_BRANCH. Check out the default ref for this event."
             exit 1
           fi
           echo "commit=$(git rev-parse "$approved")" >> "$GITHUB_OUTPUT"
-          # An empty listing means main has no manifest yet. The assignment stops
-          # the job on any other problem, so it cannot be mistaken for that.
-          listing=$(git ls-tree "$approved" -- "$MANIFEST")
-          if [[ -n "$listing" ]]; then
-            git show "$approved:$MANIFEST" > "$RUNNER_TEMP/trusted.suite.yaml"
-            echo "manifest=$RUNNER_TEMP/trusted.suite.yaml" >> "$GITHUB_OUTPUT"
+          # Its files, outside the checkout: the manifest, the eval files it
+          # lists and the files they reference, and the lockfile the CLI is
+          # installed from.
+          # export-ignore or export-subst in main's .gitattributes would leave files
+          # out or rewrite them; info/attributes overrides the archived tree's.
+          attributes=$(git rev-parse --git-path info/attributes)
+          mkdir -p "$(dirname "$attributes")"
+          echo '* -export-ignore -export-subst' >> "$attributes"
+          mkdir "$RUNNER_TEMP/approved"
+          git archive --format=tar "$approved" | tar -x -C "$RUNNER_TEMP/approved"
+          # Without a manifest on main, there is no trusted manifest yet.
+          if [[ -f "$RUNNER_TEMP/approved/$MANIFEST" ]]; then
+            echo "manifest=$RUNNER_TEMP/approved/$MANIFEST" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install the CLI from the approved lockfile
+        shell: bash
+        run: |
+          set -euo pipefail
+          locked="$RUNNER_TEMP/approved/$CLI_LOCKFILE_DIRECTORY"
+          if [[ ! -f "$locked/package-lock.json" ]]; then
+            echo "::error::$APPROVED_BRANCH has no $CLI_LOCKFILE_DIRECTORY/package-lock.json. Create it as the comment at the top of this workflow describes."
+            exit 1
+          fi
+          # A copy, so that node_modules lands in neither the checkout nor the
+          # approved files. No install script of a dependency runs.
+          cp -R "$locked" "$RUNNER_TEMP/autoeval-cli"
+          cd "$RUNNER_TEMP/autoeval-cli"
+          npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Check the CLI version
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Older versions do not compare the evaluation methodology, the test
+          # data, or the committed bytes of eval inputs, and would not say so.
+          minimum=0.1.9
+          version=$(node -p "require(process.argv[1]).version" "$RUNNER_TEMP/autoeval-cli/node_modules/@plumloom/cli/package.json")
+          if [[ "$(printf '%s\n' "$minimum" "$version" | sort -V | head -n 1)" != "$minimum" ]]; then
+            echo "::error::$CLI_LOCKFILE_DIRECTORY/package-lock.json on $APPROVED_BRANCH installs @plumloom/cli $version. Lock $minimum or later."
+            exit 1
           fi
 
       - name: Find evidence from a run on main
@@ -165,7 +252,7 @@ jobs:
         if: steps.evidence.outputs.run-id != ''
         # Without the evidence the gate evaluates, so a failed download is not fatal.
         continue-on-error: true
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ env.EVIDENCE_ARTIFACT }}
           path: ${{ runner.temp }}/prior-evidence
@@ -183,6 +270,7 @@ jobs:
           EVIDENCE_COMMIT: ${{ steps.evidence.outputs.commit }}
         run: |
           set -euo pipefail
+          autoeval="$RUNNER_TEMP/autoeval-cli/node_modules/.bin/autoeval"
           arguments=(--json suite gate --decision-only --manifest "$MANIFEST")
           # Main, pull requests, and the evaluate job must pass the same
           # overrides: they are part of the evidence.
@@ -209,7 +297,7 @@ jobs:
             fi
           fi
           status=0
-          autoeval "${arguments[@]}" > "$RUNNER_TEMP/decision.json" || status=$?
+          "$autoeval" "${arguments[@]}" > "$RUNNER_TEMP/decision.json" || status=$?
           decision=$(jq -r '.preExecutionDecision // ""' "$RUNNER_TEMP/decision.json" 2>/dev/null || true)
           reason_code=$(jq -r '.preExecution.reasonCode // ""' "$RUNNER_TEMP/decision.json" 2>/dev/null || true)
           if [[ -n "$decision" ]]; then
@@ -239,36 +327,98 @@ jobs:
       # Required only for the same-repository reliability report comment.
       pull-requests: write
     steps:
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-      # The same version as in the decide job, installed from outside the checkout.
-      - name: Install the CLI
-        working-directory: ${{ runner.temp }}
-        run: npm install --global --ignore-scripts @plumloom/cli@0.1.8
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           # An eval file is refused if it reads a file outside the checkout, and
           # the token is not left in .git/config either.
           persist-credentials: false
 
-      # Same as in the decide job, so this job verifies the policy on its own.
-      - name: Read the approved manifest
+      # The same two steps as in the decide job, so this job verifies the
+      # policy on its own and runs the same CLI.
+      - name: Export the approved commit
         id: approved
         shell: bash
         run: |
           set -euo pipefail
-          approved=HEAD
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then approved=HEAD^1; fi
+          case "$GITHUB_EVENT_NAME" in
+            push)
+              if [[ "$GITHUB_REF" != "refs/heads/$APPROVED_BRANCH" ]]; then
+                echo "::error::This workflow gates pushes to $APPROVED_BRANCH only, not to $GITHUB_REF."
+                exit 1
+              fi
+              # On main, HEAD itself has been approved.
+              approved=HEAD
+              ;;
+            pull_request)
+              if [[ "$GITHUB_BASE_REF" != "$APPROVED_BRANCH" ]]; then
+                echo "::error::This workflow gates pull requests into $APPROVED_BRANCH only, not into $GITHUB_BASE_REF."
+                exit 1
+              fi
+              # HEAD is GitHub's merge commit, and its first parent is the
+              # commit of main it was merged into.
+              approved=HEAD^1
+              ;;
+            merge_group)
+              echo '::error::Merge queues are not supported. Remove the merge_group trigger from this workflow.'
+              exit 1
+              ;;
+            *)
+              echo "::error::The $GITHUB_EVENT_NAME event is not supported. This workflow runs for pushes to $APPROVED_BRANCH and pull requests into it only."
+              exit 1
+              ;;
+          esac
+          # Checking out the pull request's own commit instead would let the
+          # pull request approve itself, so the commit must be part of main.
           if ! git merge-base --is-ancestor "$approved" "refs/remotes/origin/$APPROVED_BRANCH"; then
-            echo "::error::The approved manifest must come from $APPROVED_BRANCH. Check out the default ref for this event."
+            echo "::error::The approved commit must come from $APPROVED_BRANCH. Check out the default ref for this event."
             exit 1
           fi
-          listing=$(git ls-tree "$approved" -- "$MANIFEST")
-          if [[ -n "$listing" ]]; then
-            git show "$approved:$MANIFEST" > "$RUNNER_TEMP/trusted.suite.yaml"
-            echo "manifest=$RUNNER_TEMP/trusted.suite.yaml" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse "$approved")" >> "$GITHUB_OUTPUT"
+          # Its files, outside the checkout: the manifest, the eval files it
+          # lists and the files they reference, and the lockfile the CLI is
+          # installed from.
+          # export-ignore or export-subst in main's .gitattributes would leave files
+          # out or rewrite them; info/attributes overrides the archived tree's.
+          attributes=$(git rev-parse --git-path info/attributes)
+          mkdir -p "$(dirname "$attributes")"
+          echo '* -export-ignore -export-subst' >> "$attributes"
+          mkdir "$RUNNER_TEMP/approved"
+          git archive --format=tar "$approved" | tar -x -C "$RUNNER_TEMP/approved"
+          # Without a manifest on main, there is no trusted manifest yet.
+          if [[ -f "$RUNNER_TEMP/approved/$MANIFEST" ]]; then
+            echo "manifest=$RUNNER_TEMP/approved/$MANIFEST" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install the CLI from the approved lockfile
+        shell: bash
+        run: |
+          set -euo pipefail
+          locked="$RUNNER_TEMP/approved/$CLI_LOCKFILE_DIRECTORY"
+          if [[ ! -f "$locked/package-lock.json" ]]; then
+            echo "::error::$APPROVED_BRANCH has no $CLI_LOCKFILE_DIRECTORY/package-lock.json. Create it as the comment at the top of this workflow describes."
+            exit 1
+          fi
+          # A copy, so that node_modules lands in neither the checkout nor the
+          # approved files. No install script of a dependency runs.
+          cp -R "$locked" "$RUNNER_TEMP/autoeval-cli"
+          cd "$RUNNER_TEMP/autoeval-cli"
+          npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Check the CLI version
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Older versions do not compare the evaluation methodology, the test
+          # data, or the committed bytes of eval inputs, and would not say so.
+          minimum=0.1.9
+          version=$(node -p "require(process.argv[1]).version" "$RUNNER_TEMP/autoeval-cli/node_modules/@plumloom/cli/package.json")
+          if [[ "$(printf '%s\n' "$minimum" "$version" | sort -V | head -n 1)" != "$minimum" ]]; then
+            echo "::error::$CLI_LOCKFILE_DIRECTORY/package-lock.json on $APPROVED_BRANCH installs @plumloom/cli $version. Lock $minimum or later."
+            exit 1
           fi
 
       - name: Release gate
@@ -290,6 +440,7 @@ jobs:
             echo '::error::AUTOEVAL_API_KEY is not available. Add it as a secret of the autoeval-main and autoeval-pull-request environments.'
             exit 1
           fi
+          autoeval="$RUNNER_TEMP/autoeval-cli/node_modules/.bin/autoeval"
           arguments=(suite gate --manifest "$MANIFEST")
           if [[ -n "$AUTOEVAL_WORKSPACE_ID" ]]; then
             arguments+=(--workspace "$AUTOEVAL_WORKSPACE_ID")
@@ -313,7 +464,7 @@ jobs:
             new_evidence="$RUNNER_TEMP/new-evidence/evidence.json"
             arguments+=(--evidence-out "$new_evidence")
           fi
-          autoeval "${arguments[@]}"
+          "$autoeval" "${arguments[@]}"
           if [[ -n "$new_evidence" && -f "$new_evidence" ]]; then
             echo "evidence=$new_evidence" >> "$GITHUB_OUTPUT"
           fi
@@ -322,7 +473,7 @@ jobs:
         if: steps.gate.outputs.evidence != ''
         # The gate has passed. Without the evidence, later runs just evaluate again.
         continue-on-error: true
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ env.EVIDENCE_ARTIFACT }}
           path: ${{ steps.gate.outputs.evidence }}
@@ -350,7 +501,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$DECIDE_RESULT" != success ]]; then
-            echo "::error::The pre-execution decision did not succeed ($DECIDE_RESULT). A BLOCK or an invalid configuration fails it; its log says why."
+            echo "::error::The pre-execution decision did not succeed ($DECIDE_RESULT). A BLOCK, an invalid configuration, or an unsupported event fails it; its log says why."
             exit 1
           fi
           case "$DECISION" in

@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, lstat, realpath, stat } from 'node:fs/promises';
 import { delimiter, dirname, isAbsolute, join, relative, sep } from 'node:path';
@@ -185,6 +186,29 @@ export async function resolveGitRunner(directory: string): Promise<GitRunner | u
     untrustedRoot: await findEnclosingCheckout(directory),
   });
   return executable === undefined ? undefined : createGitRunner(executable);
+}
+
+/** Git's ID for a blob holding `content`, in the object format of `objectId`. */
+function blobIdLike(objectId: string, content: Uint8Array): string | undefined {
+  const algorithm = objectId.length === 40 ? 'sha1' : objectId.length === 64 ? 'sha256' : undefined;
+  if (algorithm === undefined) return undefined;
+  return createHash(algorithm).update(`blob ${content.length}\0`).update(content).digest('hex');
+}
+
+/**
+ * `true` when `content` is the blob `objectId`, as Git checks it out: byte
+ * for byte, or with line endings changed to CRLF (core.autocrlf, eol=crlf).
+ * The only other difference accepted is a CR byte before a line feed, so no
+ * filter has to run: a file under a smudge filter, `ident`, or
+ * `working-tree-encoding` does not match, and neither does a file with mixed
+ * line endings that Git converted.
+ */
+export function matchesCommittedBlob(objectId: string, content: Uint8Array): boolean {
+  if (blobIdLike(objectId, content) === objectId) return true;
+  const bytes = Buffer.from(content);
+  if (!bytes.includes('\r\n')) return false;
+  const withLf = Buffer.from(bytes.toString('latin1').replaceAll('\r\n', '\n'), 'latin1');
+  return blobIdLike(objectId, withLf) === objectId;
 }
 
 export function isFullCommitId(value: string): boolean {
@@ -394,8 +418,20 @@ export class GitRepository {
     commit: string,
     paths: readonly string[],
   ): Promise<ReadonlySet<string> | undefined> {
+    const objects = await this.committedFileObjects(commit, paths);
+    return objects === undefined ? undefined : new Set(objects.keys());
+  }
+
+  /**
+   * The blob ID of each of `paths` that is a regular file in `commit`, or
+   * `undefined` when Git cannot say. Paths are matched literally.
+   */
+  async committedFileObjects(
+    commit: string,
+    paths: readonly string[],
+  ): Promise<ReadonlyMap<string, string> | undefined> {
     if (!isFullCommitId(commit)) return undefined;
-    if (paths.length === 0) return new Set();
+    if (paths.length === 0) return new Map();
     const result = await this.#runGit([
       '--literal-pathspecs',
       'ls-tree',
@@ -409,8 +445,11 @@ export class GitRepository {
     if (result.kind !== 'exited' || result.exitCode !== 0) return undefined;
     const entries = parseTreeListing(result.stdout);
     if (entries === undefined) return undefined;
-    return new Set(
-      entries.filter((entry) => REGULAR_FILE_MODES.has(entry.mode)).map((entry) => entry.path),
+    if (!entries.every((entry) => isFullCommitId(entry.objectId))) return undefined;
+    return new Map(
+      entries
+        .filter((entry) => REGULAR_FILE_MODES.has(entry.mode))
+        .map((entry) => [entry.path, entry.objectId]),
     );
   }
 

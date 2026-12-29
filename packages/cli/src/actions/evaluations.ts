@@ -49,7 +49,8 @@ export type UpdatedEvaluationTitle = {
 };
 
 /** Single run per scenario unless the eval file asks for multi-run evaluation. */
-const DEFAULT_RUNS_PER_SCENARIO = 1;
+/** Runs per scenario when an eval file does not set `methodology.runsPerScenario`. */
+export const DEFAULT_RUNS_PER_SCENARIO = 1;
 
 export type MethodologyVersionInput = {
   /** Optional in eval files: resolved from the authenticated identity when omitted. */

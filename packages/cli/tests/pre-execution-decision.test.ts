@@ -4,7 +4,7 @@ import { basename, join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { readEvalFile } from '../src/configured-run/file-inputs.js';
+import { readEvalFile, type InputReader } from '../src/configured-run/file-inputs.js';
 import {
   applyModelOverrides,
   parseConfiguredRunInput,
@@ -38,6 +38,7 @@ import {
   readManifest,
   removeTemporaryDirectories,
   temporaryDirectory,
+  writeApprovedCopy,
   writeEvidence,
   writeTrustedManifest,
   TestRepository,
@@ -45,8 +46,8 @@ import {
 
 afterEach(removeTemporaryDirectories);
 
-async function validateEvalFile(file: string): Promise<void> {
-  const input = parseConfiguredRunInput(await readEvalFile(file));
+async function validateEvalFile(file: string, readInput?: InputReader): Promise<void> {
+  const input = parseConfiguredRunInput(await readEvalFile(file, undefined, readInput));
   requireModelOverridesForPublicPlaceholders(applyModelOverrides(input, {}));
 }
 
@@ -153,18 +154,23 @@ describe(
       const decision = await decideAfterChange((repository) =>
         repository.write(
           'evals/support.autoeval.json',
-          evalFileContent('A different expectation.'),
+          evalFileContent().replace('"Support conversation"', '"Support chat"'),
         ),
       );
       expect(decision).toMatchObject({ decision: 'EVALUATE', reasonCode: 'EVAL_INPUT_CHANGED' });
     });
 
-    it('evaluates a referenced document change even inside an allowed directory', async () => {
+    // An approved reference document is test data, so allowPaths cannot let a
+    // change to it through either.
+    it('blocks a referenced document change even inside an allowed directory', async () => {
       const decision = await decideAfterChange((repository) =>
         repository.write('docs/policy/refund.md', '# Refund policy\nRefunds take 14 days.\n'),
       );
-      expect(decision.reasonCode).toBe('EVAL_INPUT_CHANGED');
-      expect(decision.reason).toContain('docs/policy/refund.md');
+      expect(decision).toMatchObject({
+        decision: 'BLOCK',
+        reasonCode: 'PROTECTED_FIELDS_CHANGED',
+        changedProtectedFields: ['reference documents'],
+      });
     });
 
     it('evaluates a referenced artifact change', async () => {
@@ -905,7 +911,9 @@ describe('pre-execution guards that need a specific setup', { timeout: 60_000 },
     },
   );
 
-  it('evaluates when a referenced input cannot be read for fingerprinting', async () => {
+  // Validation that accepts a file the check could not read means the file
+  // changed in between, so what it reads was never verified.
+  it('blocks when a referenced input that could not be read passes validation', async () => {
     const repository = await createSuiteRepository();
     const priorEvidenceFile = await writeEvidence(repository);
     repository.git(['rm', '--quiet', 'evals/data/conversation.json']);
@@ -915,7 +923,10 @@ describe('pre-execution guards that need a specific setup', { timeout: 60_000 },
       await decide(repository, { priorEvidenceFile, validateEvalFile: () => Promise.resolve() }),
     );
 
-    expect(decision.reasonCode).toBe('INPUT_UNREADABLE');
+    expect(decision).toMatchObject({
+      decision: 'BLOCK',
+      reasonCode: 'INPUT_CHANGED_DURING_CHECK',
+    });
   });
 
   it('blocks when Git reports a root outside the checkout', async () => {
@@ -936,6 +947,7 @@ describe('pre-execution guards that need a specific setup', { timeout: 60_000 },
     const repository = await createSuiteRepository();
     // No eval input under docs/: one read through the link would be refused as uncommitted first.
     await useEvalConfiguration(repository, { referenceDocumentFiles: undefined });
+    const trustedManifestFile = await writeApprovedCopy(repository);
     const priorEvidenceFile = await writeEvidence(repository);
     await repository.write('docs/guide.md', '# Guide\n\nRevised.\n');
     repository.commit('Edit an allowed file');
@@ -945,7 +957,9 @@ describe('pre-execution guards that need a specific setup', { timeout: 60_000 },
       args.includes('status') ? Buffer.alloc(0) : undefined,
     );
 
-    const decision = decisionOf(await decide(repository, { priorEvidenceFile, git }));
+    const decision = decisionOf(
+      await decide(repository, { priorEvidenceFile, git, trustedManifestFile }),
+    );
 
     expect(decision.reasonCode).toBe('SYMLINK_CHANGE');
   });
