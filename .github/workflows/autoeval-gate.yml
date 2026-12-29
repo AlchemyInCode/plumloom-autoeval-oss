@@ -21,13 +21,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/autoeval-gate
+
+      - name: Test action with default checkout
+        uses: ./.github/actions/autoeval-gate
         with:
           evaluation-id: ${{ vars.AUTOEVAL_EVALUATION_ID }}
           api-key: ${{ secrets.AUTOEVAL_API_KEY }}
-          min-overall: '4.0'
-          min-scenario: '3.5'
-          min-judge-agreement: '0.66'
-          # Conversation / agent-trace evals instead use per-metric scores:
-          # metrics: |
-          #   factuality=4.0
+          thresholds-file: .autoeval/gate.json
+
+      - uses: actions/checkout@v4
+        with:
+          path: autoeval-checkout
+
+      - name: Test action with named checkout
+        uses: ./.github/actions/autoeval-gate
+        with:
+          evaluation-id: ${{ vars.AUTOEVAL_EVALUATION_ID }}
+          api-key: ${{ secrets.AUTOEVAL_API_KEY }}
+          working-directory: autoeval-checkout
+          thresholds-file: .autoeval/gate.json
