@@ -109,6 +109,10 @@ const APPROVED_PUBLIC_FINDINGS = new Map([
     new Map([['userSystemId value', new Map([['USR-3B98B101F7D2', 1]])]]),
   ],
   [
+    'packages/cli/tests/pre-execution-hardening.test.ts',
+    new Map([['userSystemId value', new Map([['USR-3B98B101F7D2', 1]])]]),
+  ],
+  [
     'packages/cli/tests/run-splash.test.ts',
     new Map([['Plumloom CLI key', new Map([['pl_sk_123456789012', 4]])]]),
   ],

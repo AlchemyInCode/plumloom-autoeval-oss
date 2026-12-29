@@ -66,7 +66,12 @@ import {
   parseConfiguredRunInput,
   requireModelOverridesForPublicPlaceholders,
 } from '../configured-run/validation.js';
-import { resolveEvalFileInputs, type InputReadObserver } from '../configured-run/file-inputs.js';
+import {
+  readInputFromDisk,
+  resolveEvalFileInputs,
+  type InputReader,
+  type InputReadObserver,
+} from '../configured-run/file-inputs.js';
 import { ReadlineChoicePrompt, type ChoicePrompt } from '../quickstart/prompt.js';
 import {
   enabledModels,
@@ -465,10 +470,11 @@ export { parseConfiguredRunInput } from '../configured-run/validation.js';
 async function readConfiguredRunInput(
   inputFile: string,
   onRead?: InputReadObserver,
+  readInput: InputReader = readInputFromDisk,
 ): Promise<unknown> {
   let inputFileContent: string;
   try {
-    const bytes = await readFile(inputFile);
+    const bytes = await readInput(inputFile);
     onRead?.(inputFile, bytes);
     inputFileContent = bytes.toString('utf8');
   } catch (error) {
@@ -492,7 +498,7 @@ async function readConfiguredRunInput(
       cause: error,
     });
   }
-  return resolveEvalFileInputs(parsedJson, dirname(resolve(inputFile)), onRead);
+  return resolveEvalFileInputs(parsedJson, dirname(resolve(inputFile)), onRead, readInput);
 }
 
 const gateThresholdsFileSchema = z
@@ -972,11 +978,14 @@ export class RuntimeCommandExecutor implements CommandExecutor {
         const { manifest } = suitePreExecution;
         const evidenceRecording =
           suitePreExecution.kind === 'decided' ? suitePreExecution.recording : undefined;
+        const verifiedInputs =
+          suitePreExecution.kind === 'decided' ? suitePreExecution.readInput : undefined;
         const summary = await this.#runSuiteFromManifest(context, manifest, command, options, {
           includeReliabilityEvidence: githubReliabilityReportingEnabled(this.#environment),
           ...(evidenceRecording === undefined
             ? {}
             : { onInputRead: observeInputReads(evidenceRecording) }),
+          ...(verifiedInputs === undefined ? {} : { readInput: verifiedInputs }),
         });
         const policyByFile = new Map(manifest.entries.map((entry) => [entry.file, entry.gate]));
         const gateResult = gateSuite({ summary, policyByFile });
@@ -1642,9 +1651,9 @@ export class RuntimeCommandExecutor implements CommandExecutor {
       backendOrigin: this.#configuration.apiBaseUrl.origin,
       cliVersion: CLI_VERSION,
       now: this.#now(),
-      validateEvalFile: async (file) => {
+      validateEvalFile: async (file, readInput) => {
         const configuredRun = applyModelOverrides(
-          parseConfiguredRunInput(await readConfiguredRunInput(file)),
+          parseConfiguredRunInput(await readConfiguredRunInput(file, undefined, readInput)),
           modelOverrides,
         );
         requireModelOverridesForPublicPlaceholders(configuredRun);
@@ -1719,6 +1728,8 @@ export class RuntimeCommandExecutor implements CommandExecutor {
       includeReliabilityEvidence?: boolean;
       /** Sees every file the evals read, for a suite that may record evidence. */
       onInputRead?: InputReadObserver;
+      /** The bytes a pre-execution check verified, read instead of the files on disk. */
+      readInput?: InputReader;
     } = {},
   ): Promise<SuiteSummary> {
     const progress = this.#createProgressReporter('Suite', options);
@@ -1728,7 +1739,9 @@ export class RuntimeCommandExecutor implements CommandExecutor {
         workspaceId: command.workspaceId ?? manifest.workspaceId,
         inputFiles: manifest.evalFiles,
         loadEvalFile: async (inputFile) =>
-          parseConfiguredRunInput(await readConfiguredRunInput(inputFile, reporting.onInputRead)),
+          parseConfiguredRunInput(
+            await readConfiguredRunInput(inputFile, reporting.onInputRead, reporting.readInput),
+          ),
         clock: this.#clock,
         pollIntervalMs: this.#configuration.pollIntervalMs,
         pollTimeoutMs: this.#configuration.pollTimeoutMs,

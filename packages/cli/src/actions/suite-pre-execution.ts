@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 
-import type { InputReadObserver } from '../configured-run/file-inputs.js';
+import type { InputReader, InputReadObserver } from '../configured-run/file-inputs.js';
 import { decidePreExecution, type PreExecutionDecision } from '../pre-execution/decision.js';
 import { sha256Hex } from '../pre-execution/fingerprint.js';
 import { buildSuiteEvidence } from '../pre-execution/evidence.js';
@@ -9,6 +9,7 @@ import {
   writeSuiteEvidenceFile,
 } from '../pre-execution/evidence-output.js';
 import type { GitRunner } from '../pre-execution/git.js';
+import { readLocalFile } from '../pre-execution/link-resolution.js';
 import {
   collectSuiteState,
   type FingerprintOverrides,
@@ -16,12 +17,7 @@ import {
   type SuiteStateRequest,
 } from '../pre-execution/suite-state.js';
 import { AutoevalError } from '../errors/autoeval-error.js';
-import {
-  declaresPreExecution,
-  parseSuiteManifest,
-  readSuiteManifestSource,
-  type SuiteManifest,
-} from '../suite/manifest.js';
+import { declaresPreExecution, parseSuiteManifest, type SuiteManifest } from '../suite/manifest.js';
 import type { SuiteGateResult } from './suite-gate.js';
 
 /**
@@ -43,8 +39,11 @@ export type SuiteGatePreExecutionInput = {
   backendOrigin: string;
   cliVersion: string;
   now: Date;
-  /** Validates one eval file with the rules `suite gate` applies before submitting it. */
-  validateEvalFile: (file: string) => Promise<void>;
+  /**
+   * Validates one eval file with the rules `suite gate` applies before
+   * submitting it, reading the eval file and its inputs through `readInput`.
+   */
+  validateEvalFile: (file: string, readInput: InputReader) => Promise<void>;
   git?: GitRunner;
 };
 
@@ -81,6 +80,11 @@ export type SuiteGatePreExecution =
       /** The manifest the decision was made for; the evaluations use this same reading. */
       manifest: SuiteManifest;
       decision: PreExecutionDecision;
+      /**
+       * The eval inputs exactly as the check verified them. The evaluations
+       * read these bytes, so what is sent is what was verified.
+       */
+      readInput?: InputReader;
       /** Present for an EVALUATE decision when `--evidence-out` is given. */
       recording?: EvidenceRecording;
     }
@@ -118,6 +122,41 @@ async function captureStartState(
   return { ok: true, state: outcome.state };
 }
 
+/**
+ * Reads the suite manifest the way the eval inputs are read: never through a
+ * link to a network path or a loop, and only a regular file, read through the
+ * handle that was checked.
+ */
+async function readSuiteManifestFile(manifestFile: string): Promise<string> {
+  const reading = await readLocalFile(manifestFile);
+  switch (reading.kind) {
+    case 'read':
+      return reading.content.toString('utf8');
+    case 'missing':
+    case 'unreadable':
+      throw new AutoevalError(
+        `Suite manifest was not found or could not be read: ${manifestFile}`,
+        {
+          kind: 'usage',
+          code: 'SUITE_MANIFEST_READ_FAILED',
+        },
+      );
+    case 'changed':
+      throw new AutoevalError(
+        `Suite manifest ${JSON.stringify(manifestFile)} was not read: it changed while it was being read.`,
+        { kind: 'usage', code: 'SUITE_MANIFEST_READ_FAILED' },
+      );
+    case 'outside':
+    case 'unresolvable':
+    case 'not_regular_file':
+    case 'too_large':
+      throw new AutoevalError(
+        `Suite manifest ${JSON.stringify(manifestFile)} was not read: it is not a regular file, or it is reached through a symbolic link that cannot be followed safely, such as one to a network path.`,
+        { kind: 'usage', code: 'SUITE_MANIFEST_READ_FAILED' },
+      );
+  }
+}
+
 /** Decides whether the suite needs fresh evaluations, from one reading of its manifest. */
 export async function preExecuteSuiteGate(
   input: SuiteGatePreExecutionInput,
@@ -125,7 +164,9 @@ export async function preExecuteSuiteGate(
   let source: string | undefined;
   let manifest: SuiteManifest;
   try {
-    source = await readSuiteManifestSource(input.manifestFile);
+    // Nothing shows yet where the checkout starts, so at least never follow a
+    // link to a network path or read anything but a regular file.
+    source = await readSuiteManifestFile(input.manifestFile);
     manifest = parseSuiteManifest(source, input.manifestFile);
   } catch (error) {
     const optedIn =
@@ -153,9 +194,9 @@ export async function preExecuteSuiteGate(
       backendOrigin: input.backendOrigin,
       cliVersion: input.cliVersion,
       now: input.now,
-      validateEvalFile: async (file) => {
+      validateEvalFile: async (file, readInput) => {
         try {
-          await input.validateEvalFile(file);
+          await input.validateEvalFile(file, readInput);
         } catch (error) {
           if (error instanceof AutoevalError) evalFileError = error;
           throw error;
@@ -172,8 +213,9 @@ export async function preExecuteSuiteGate(
   if (!outcome.configured) return { kind: 'not_configured', manifest };
 
   const { decision } = outcome;
+  const verified = outcome.readInput === undefined ? {} : { readInput: outcome.readInput };
   if (decision.decision !== 'EVALUATE' || input.evidenceOutputFile === undefined) {
-    return { kind: 'decided', manifest, decision };
+    return { kind: 'decided', manifest, decision, ...verified };
   }
 
   await assertEvidenceOutputWritable(input.evidenceOutputFile);
@@ -192,6 +234,7 @@ export async function preExecuteSuiteGate(
     kind: 'decided',
     manifest,
     decision,
+    ...verified,
     recording: {
       outputFile: input.evidenceOutputFile,
       repositoryId: input.repositoryId,
