@@ -1,11 +1,12 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import { scanPublicData } from '../../../scripts/check-public-data.mjs';
+import { scanPublicData } from '../scripts/check-public-data.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
@@ -14,6 +15,60 @@ function scan(root: string) {
 }
 
 describe('public data sanitization', () => {
+  it('runs from another directory against the repository root', () => {
+    const result = spawnSync(
+      process.execPath,
+      [fileURLToPath(new URL('../scripts/check-public-data.mjs', import.meta.url))],
+      {
+        cwd: tmpdir(),
+        encoding: 'utf8',
+      },
+    );
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('Public data surface is clean');
+    expect(result.stderr).toBe('');
+  });
+
+  it('reports violations when invoked with an explicit root', () => {
+    const root = mkdtempSync(join(tmpdir(), 'public-data-cli-'));
+    writeFileSync(join(root, 'README.md'), 'Contact developer@company.com');
+    const result = spawnSync(
+      process.execPath,
+      [fileURLToPath(new URL('../scripts/check-public-data.mjs', import.meta.url)), root],
+      {
+        cwd: tmpdir(),
+        encoding: 'utf8',
+      },
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('README.md:1');
+  });
+
+  it('scans relocated policy documents and the example environment file', () => {
+    const root = mkdtempSync(join(tmpdir(), 'public-data-moved-'));
+    mkdirSync(join(root, '.github'), { recursive: true });
+    mkdirSync(join(root, 'examples/ci-gate-demo'), { recursive: true });
+    for (const file of [
+      '.github/CONTRIBUTING.md',
+      '.github/SECURITY.md',
+      'examples/ci-gate-demo/.env.example',
+    ]) {
+      writeFileSync(join(root, file), 'Contact developer@company.com');
+    }
+
+    expect(
+      scan(root)
+        .map((violation) => violation.file)
+        .sort(),
+    ).toEqual([
+      '.github/CONTRIBUTING.md',
+      '.github/SECURITY.md',
+      'examples/ci-gate-demo/.env.example',
+    ]);
+  });
+
   it('finds no real-looking identifiers in the public data surface', () => {
     expect(scan(REPO_ROOT)).toEqual([]);
   });

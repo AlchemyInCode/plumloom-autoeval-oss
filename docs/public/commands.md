@@ -33,7 +33,7 @@ autoeval [--json] [--debug] <command>
 | ------------------ | ------------------------------------------------------------ |
 | `AUTOEVAL_API_KEY` | CLI key (`pl_sk_…`), used instead of the OS credential store |
 
-See `.env.example`. Never commit a real key.
+See the [example environment file](../../examples/ci-gate-demo/.env.example). Never commit a real key.
 
 ## Exit codes
 
@@ -549,4 +549,4 @@ credential store. See [`mcp.md`](./mcp.md).
 | Model ID rejected by `eval validate` | The ID is not enabled for your key. Re-check with `autoeval models`.                                      |
 | Timeout (exit `4`)                   | Upstream or network issue. Re-run `autoeval status <evaluation-id> <run-id>`; the run may still complete. |
 
-More detail in [`../TROUBLESHOOTING.md`](../../TROUBLESHOOTING.md).
+More detail in the [troubleshooting guide](./troubleshooting.md).

@@ -63,7 +63,7 @@ Autoeval is for teams shipping LLM-powered features who want automated, version-
 - **[MCP server](./mcp.md)** — invoke Autoeval from coding agents over stdio.
 - **[Agent skill](./integration-agent-skill.md)** — install the Autoeval skill in Claude Code, Codex, Cursor, Gemini CLI or Kiro, and what the trigger tests showed. Gemini CLI is skill-only for now: install and trigger, no MCP server.
 - **[Agent skill security and permissions](./agent-skill-security.md)** — what the skill package can do, organized against the OWASP Agentic Skills Top 10.
-- **[Troubleshooting](../../TROUBLESHOOTING.md)** — common errors and recovery.
+- **[Troubleshooting](./troubleshooting.md)** — common errors and recovery.
 
 ## What Autoeval is not
 

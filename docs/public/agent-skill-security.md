@@ -216,4 +216,4 @@ Security properties lost when a skill moves between hosts.
 
 ## Reporting a vulnerability
 
-See [SECURITY.md](../../SECURITY.md).
+See [SECURITY.md](../../.github/SECURITY.md).

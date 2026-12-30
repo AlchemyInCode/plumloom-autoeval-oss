@@ -4,7 +4,7 @@
 
 This is an open-source repository. Make changes that are secure, correct, readable, maintainable, and straightforward for a human reviewer to understand.
 
-Read this file, `CODING_STANDARDS.md`, `README.md`, and relevant nearby code before working. Repository conventions override generic preferences when they are clear and safe.
+Read this file, `docs/internal/coding-standards.md`, `README.md`, and relevant nearby code before working. Repository conventions override generic preferences when they are clear and safe.
 
 ## Operating rules
 
@@ -18,7 +18,7 @@ Read this file, `CODING_STANDARDS.md`, `README.md`, and relevant nearby code bef
 
 ## Code standards
 
-Follow `CODING_STANDARDS.md` for naming, code structure, errors, logging, testing, and documentation.
+Follow `docs/internal/coding-standards.md` for naming, code structure, errors, logging, testing, and documentation.
 
 - Use the project’s configured formatter, linter, type checker, and test framework; do not impose a different style.
 - Prefer explicit, idiomatic code over cleverness, premature abstraction, or compressed expressions.
